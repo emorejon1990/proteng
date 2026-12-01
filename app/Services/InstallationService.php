@@ -17,13 +17,8 @@ class InstallationService
     {
         return DB::transaction(function () use ($data, $cloneSteps) {
             $equipment = Equipment::whereKey($data['equipment_id'])->lockForUpdate()->firstOrFail();
+            $this->validateEquipment($equipment, (int) $data['customer_id']);
             if (array_key_exists('customer_id', $equipment->getAttributes())) {
-                if (! $equipment->customer_id || (int) $data['customer_id'] !== (int) $equipment->customer_id) {
-                    throw ValidationException::withMessages(['data.customer_id' => 'Select the current owner of this equipment.']);
-                }
-                if (! $equipment->catalogModelForDisplay() || $equipment->catalogModelForDisplay()->guide_needs_review) {
-                    throw ValidationException::withMessages(['data.equipment_id' => 'Review the equipment model and its installation guide before creating an installation.']);
-                }
                 $data['customer_quickbooks_id'] = $equipment->owner->quickbooks_id;
             }
             $installation = Installation::create([
@@ -39,6 +34,25 @@ class InstallationService
 
             return $installation->refresh();
         });
+    }
+
+    public function validateEquipment(Equipment $equipment, int $customerId): void
+    {
+        if (array_key_exists('customer_id', $equipment->getAttributes())) {
+            if (! $equipment->customer_id) {
+                throw ValidationException::withMessages(['data.equipment_id' => 'Assign an owner to this equipment before creating an installation.']);
+            }
+            if ((int) $equipment->customer_id !== $customerId) {
+                throw ValidationException::withMessages(['data.customer_id' => 'Select the current owner of this equipment.']);
+            }
+            $model = $equipment->catalogModelForDisplay();
+            if (! $model || $model->guide_needs_review) {
+                throw ValidationException::withMessages(['data.equipment_id' => 'Review the equipment model and its installation guide before creating an installation.']);
+            }
+            if (! $model->templateSteps()->exists()) {
+                throw ValidationException::withMessages(['data.equipment_id' => 'Configure at least one installation step for this model.']);
+            }
+        }
     }
 
     /** Called explicitly on new installations only; never backfills historical records. */

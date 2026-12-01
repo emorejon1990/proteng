@@ -91,6 +91,9 @@ class EquipmentOwnershipService
             throw ValidationException::withMessages(['data.equipment_model_id' => 'Select a model belonging to the selected brand.']);
         }
         $data = Arr::only($data, ['equipment_model_id', 'identifier', 'company', 'physical_location', 'operational_status', 'technical_notes']);
+        if (! $existing || array_key_exists('company', $data)) {
+            $data['company'] = $data['company'] ?? '';
+        }
         if (! $existing || (int) $existing->equipment_model_id !== $model->id) {
             $data['brand'] = $model->brand->name;
             $data['model'] = $model->name;

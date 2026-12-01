@@ -301,3 +301,50 @@ it('allows only one of two concurrent Work Orders to assign the same imported in
         }
     }
 });
+
+it('enforces the same catalog readiness in direct and invoice installation creation', function () {
+    foreach (['2025_10_20_140936_create_manuals_table.php',
+        '2026_11_27_120000_create_equipment_catalog_and_ownership.php',
+        '2026_11_27_121000_backfill_equipment_catalog.php'] as $migration) {
+        (require database_path('migrations/'.$migration))->up();
+    }
+
+    $equipment = App\Models\Equipment::findOrFail($this->data['equipment_id']);
+    $model = $equipment->catalogModel;
+    $invoice = retrospectiveInvoice();
+    $classification = app(InvoiceClassificationService::class);
+    $installation = app(InstallationService::class);
+    $assertBlocked = function (string $reason) use ($classification, $installation, $invoice) {
+        expect(fn () => $installation->create($this->data))->toThrow(ValidationException::class, $reason);
+        expect(fn () => $classification->classify($invoice->id, 'installation', $this->actor, $this->data))
+            ->toThrow(ValidationException::class, $reason);
+        expect(WorkOrder::count())->toBe(0)->and(Installation::count())->toBe(0)->and($invoice->fresh()->work_order_id)->toBeNull();
+    };
+
+    $assertBlocked('Assign an owner');
+    $other = Customer::create(['quickbooks_id' => '42', 'display_name' => 'Other']);
+    $equipment->update(['customer_id' => $other->id]);
+    $assertBlocked('Select the current owner');
+    $equipment->update(['customer_id' => $invoice->customer_id, 'equipment_model_id' => null]);
+    $assertBlocked('Review the equipment model');
+    $equipment->update(['equipment_model_id' => $model->id]);
+    $model->update(['guide_needs_review' => true]);
+    $assertBlocked('Review the equipment model');
+    $model->update(['guide_needs_review' => false]);
+    $model->templateSteps()->delete();
+    $assertBlocked('Configure at least one installation step');
+
+    $model->templateSteps()->create(['title' => 'Approved guide']);
+    $direct = $installation->create($this->data);
+    $linked = $classification->classify($invoice->id, 'installation', $this->actor, $this->data)->installation;
+    expect($direct->steps()->sole()->title)->toBe('Approved guide')
+        ->and($linked->steps()->sole()->title)->toBe('Approved guide');
+    $direct->steps()->update(['is_done' => true]);
+    $linked->steps()->update(['is_done' => true]);
+    app(InstallationProgressService::class)->completeIfAllDone($direct);
+    app(InstallationProgressService::class)->completeIfAllDone($linked);
+    app(App\Services\EquipmentOwnershipService::class)->transfer($equipment, $other->id, $this->actor);
+    expect($linked->fresh()->customer_id)->toBe($invoice->customer_id)
+        ->and($invoice->fresh()->customer_id)->toBe($linked->customer_id)
+        ->and($invoice->fresh()->work_order_id)->toBe($linked->work_order_id);
+});

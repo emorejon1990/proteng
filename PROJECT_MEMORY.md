@@ -124,3 +124,35 @@ Despliegue posterior por el propietario. Confirmar el esquema y ensayar las dos 
 Para integrar feature/installation-flow-validation, actualizarla desde main después de integrar Equipment y resolver los cruces en InstallationResource, CreateInstallation e InstallationService. Conservar las validaciones de propietario, la copia del modelo para nuevas instalaciones y los pasos ya guardados. Repetir pruebas de instalación, transferencia, trazabilidad y clasificación local de Invoice con los modelos y propietarios de prueba.
 
 Validación aislada en SQLite: 92 pruebas y 986 aserciones. Cubren migración de registros existentes, formularios de catálogo y Equipment, filtros dependientes, transferencias y permisos, conservación de instalaciones y seriales, divergencias, carga de guía desde Installation, manuales por modelo y regresiones de Assign Invoice, Distribution y documentos. No se encontró una conexión MySQL/InnoDB aislada configurada. No se ejecutaron migraciones ni operaciones en producción.
+
+### Cierre de Equipment, PR #7 — 2026-12-01
+
+Company nació como texto obligatorio sin clave foránea ni definición de negocio. El modelo original no lo interpreta y los usos de aplicación lo muestran o guardan desde Equipment. Los fixtures alternan PROTENG, Buyer y otros valores; esa evidencia no identifica fabricante ni propietario. Se conserva la columna y su contenido histórico bajo Legacy company value. El alta ya usa Customer y omite Company. El servicio guarda una cadena vacía en altas sin valor para mantener la compatibilidad con la columna NOT NULL.
+
+La validación de Equipment en InstallationService es compartida por la creación directa y la clasificación local de Invoice. Con el esquema de catálogo migrado exige propietario actual, coincidencia del cliente, modelo válido, revisión cerrada y al menos un paso. Se comprueba antes de crear Work Order o Installation. Los flujos previos al esquema mantienen compatibilidad y deben quedar fuera de servicio durante el corte. No se agregaron migraciones. La de esquema usa claves foráneas restrictivas para catálogos, propietarios e historial. El backfill sigue siendo transaccional y solo procesa máquinas sin modelo; una repetición no duplica los pasos ni pisa guías aprobadas. No se usa migrate:rollback como mecanismo de recuperación.
+
+#### Despliegue y recuperación por el propietario
+
+1. Integrar primero el PR y acordar una ventana sin escrituras. Registrar SHA activo y la lista de migraciones, y guardar conteos de Equipment, Installation, InstalledProduct, Manual y pivotes. Respaldar también el almacenamiento persistente de imágenes y manuales, y conservar el punto de recuperación de la aplicación. Preservar configuración y secretos por el procedimiento habitual.
+2. Usar el mecanismo de backup MySQL ya autorizado, con destino privado, fuera de la raíz web, y verificar nombre, tamaño e integridad. Si se usa un perfil MySQL preexistente, ejecutar en una sesión autorizada con las variables definidas por el propietario. Restaurar en una base aislada y verificar conteos, claves foráneas y una muestra de guías, manuales y seriales antes de autorizar el corte.
+
+```sh
+umask 077
+mysqldump --login-path="$PROTENG_BACKUP_LOGIN" --single-transaction --routines --triggers --events --no-tablespaces "$PROTENG_DB_NAME" > "$PROTENG_BACKUP_FILE"
+test -s "$PROTENG_BACKUP_FILE"
+sha256sum "$PROTENG_BACKUP_FILE"
+mysql --login-path="$PROTENG_RESTORE_LOGIN" "$PROTENG_ISOLATED_RESTORE_DB" < "$PROTENG_BACKUP_FILE"
+```
+
+3. Ensayar las dos migraciones sobre esa copia MySQL/InnoDB. Revisar tipos, claves foráneas y el cambio de manuals.equipment_id a nullable. Confirmar conteos e IDs y consultar máquinas sin modelo ni propietario y modelos con guide_needs_review. Con el ensayo y la restauración aprobados, publicar desde el procedimiento habitual del VPS en mantenimiento y aplicar las migraciones de este PR en orden.
+
+```sh
+php artisan migrate:status
+php artisan migrate --force --path=database/migrations/2026_11_27_120000_create_equipment_catalog_and_ownership.php --path=database/migrations/2026_11_27_121000_backfill_equipment_catalog.php
+php artisan migrate:status
+php artisan optimize
+```
+
+4. Si falla una migración, mantener mantenimiento, registrar el punto exacto y comprobar tablas, columnas, índices y migrations antes de cualquier reintento. MySQL puede confirmar DDL aunque falle el resto. Si no es seguro corregir hacia adelante, restaurar el punto de recuperación verificado mediante el procedimiento del propietario, incluyendo el código y almacenamiento compatibles. Si hubo escrituras después del corte, reconciliarlas con el respaldo antes de restaurar sobre una base activa. Tras confirmar esquema, catálogos y disponibilidad, levantar mantenimiento.
+
+Validación de cierre: 243 pruebas y 2087 aserciones aprobadas en SQLite aislado en Equipment/Installation, asignación y clasificación de Invoice, lotes, navegación, PDF, Distribution, Production, Quality, Refill Prod y OAuth. Se verificó el backfill repetido y la preservación de un manual previo a la migración. No había una conexión MySQL/InnoDB aislada configurada. Quedan pendientes el ensayo de las migraciones, la restauración y la validación de bloqueos en MySQL antes de desplegar. Sin cambios en producción.

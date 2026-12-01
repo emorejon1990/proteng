@@ -11,7 +11,8 @@ return new class extends Migration
     {
         DB::transaction(function () {
             $timestamp = now();
-            foreach (DB::table('equipment')->orderBy('id')->cursor() as $equipment) {
+            $mappedModels = [];
+            foreach (DB::table('equipment')->whereNull('equipment_model_id')->orderBy('id')->lazyById() as $equipment) {
                 $brand = Str::squish($equipment->brand ?? '');
                 $model = Str::squish($equipment->model ?? '');
                 if ($brand === '' || $model === '' || mb_strlen($brand) > 255 || mb_strlen($model) > 255) {
@@ -31,12 +32,17 @@ return new class extends Migration
                     ]);
 
                 DB::table('equipment')->where('id', $equipment->id)->update(['equipment_model_id' => $modelId]);
+                $mappedModels[$modelId] = true;
             }
 
-            foreach (DB::table('equipment_models')->orderBy('id')->cursor() as $model) {
+            foreach (array_keys($mappedModels) as $modelId) {
+                if (DB::table('equipment_models')->where('id', $modelId)->where('guide_needs_review', true)->exists()
+                    || DB::table('equipment_model_steps')->where('equipment_model_id', $modelId)->exists()) {
+                    continue;
+                }
                 $canonical = null;
                 $divergent = false;
-                foreach (DB::table('equipment')->where('equipment_model_id', $model->id)->orderBy('id')->pluck('id') as $equipmentId) {
+                foreach (DB::table('equipment')->where('equipment_model_id', $modelId)->orderBy('id')->pluck('id') as $equipmentId) {
                     $guide = DB::table('equipment_installation_steps')->where('equipment_id', $equipmentId)
                         ->orderBy('sort_order')->orderBy('id')->get(['title', 'description', 'sort_order', 'is_required', 'img'])
                         ->map(fn ($row) => (array) $row)->all();
@@ -50,10 +56,10 @@ return new class extends Migration
                     }
                 }
                 if ($divergent) {
-                    DB::table('equipment_models')->where('id', $model->id)->update(['guide_needs_review' => true]);
+                    DB::table('equipment_models')->where('id', $modelId)->update(['guide_needs_review' => true]);
                 } elseif ($canonical) {
                     DB::table('equipment_model_steps')->insert(array_map(fn (array $row) => $row + [
-                        'equipment_model_id' => $model->id, 'created_at' => $timestamp, 'updated_at' => $timestamp,
+                        'equipment_model_id' => $modelId, 'created_at' => $timestamp, 'updated_at' => $timestamp,
                     ], $canonical));
                 }
             }

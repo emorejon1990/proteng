@@ -104,8 +104,10 @@ afterEach(fn () => DB::disconnect('sqlite'));
 
 function equipmentCatalogUp(): void
 {
-    foreach (['2025_10_20_140936_create_manuals_table.php',
-        '2026_11_27_120000_create_equipment_catalog_and_ownership.php',
+    if (! \Illuminate\Support\Facades\Schema::hasTable('manuals')) {
+        (require database_path('migrations/2025_10_20_140936_create_manuals_table.php'))->up();
+    }
+    foreach (['2026_11_27_120000_create_equipment_catalog_and_ownership.php',
         '2026_11_27_121000_backfill_equipment_catalog.php'] as $migration) {
         (require database_path('migrations/'.$migration))->up();
     }
@@ -140,12 +142,14 @@ it('creates edits searches and displays optional free form equipment identifiers
     Filament::setCurrentPanel(Filament::getPanel('admin'));
     $model = $this->equipment->fresh()->catalogModel;
     $data = ['equipment_brand_id' => $model->equipment_brand_id, 'equipment_model_id' => $model->id,
-        'customer_id' => $this->customer->id, 'company' => 'Buyer', 'equi_goods' => [], 'equi_asset' => []];
+        'customer_id' => $this->customer->id, 'equi_goods' => [], 'equi_asset' => []];
     foreach (['FLEET / 12-Z', 'FLEET / 12-Z', null] as $identifier) {
         Livewire::test(CreateEquipment::class)->fillForm($data + ['identifier' => $identifier])->call('create')->assertHasNoFormErrors();
     }
     expect($this->equipment->fresh()->identifier)->toBeNull();
-    expect(Equipment::where('identifier', 'FLEET / 12-Z')->count())->toBe(2);
+    expect(Equipment::where('identifier', 'FLEET / 12-Z')->count())->toBe(2)
+        ->and(Equipment::where('identifier', 'FLEET / 12-Z')->firstOrFail()->company)->toBe('')
+        ->and($this->equipment->fresh()->company)->toBe('Buyer');
     $record = Equipment::whereNotNull('identifier')->firstOrFail();
     $vin = '1HGCM82633A004352';
     Livewire::test(EditEquipment::class, ['record' => $record->getRouteKey()])
@@ -269,6 +273,8 @@ it('normalizes legacy catalogs and copies one shared guide without touching prev
     $same->installationTemplateSteps()->create($step);
     $prior = app(InstallationService::class)->create($this->installationData);
     $before = $prior->steps()->firstOrFail()->getRawOriginal();
+    (require database_path('migrations/2025_10_20_140936_create_manuals_table.php'))->up();
+    $originalManualId = DB::table('manuals')->insertGetId(['equipment_id' => $legacy->id, 'descript' => '<p>Before migration</p>']);
 
     equipmentCatalogUp();
     $legacy->refresh();
@@ -278,11 +284,16 @@ it('normalizes legacy catalogs and copies one shared guide without touching prev
         ->and($legacy->customer_id)->toBeNull()->and($same->identifier)->toBe('B-2')
         ->and($empty->fresh()->equipment_model_id)->toBeNull()
         ->and($legacy->installationTemplateSteps()->count())->toBe(1)
-        ->and($legacy->catalogModel->templateSteps()->sole()->img)->toBe($step['img']);
+        ->and($legacy->catalogModel->templateSteps()->sole()->img)->toBe($step['img'])
+        ->and($legacy->manual()->findOrFail($originalManualId)->descript)->toBe('<p>Before migration</p>');
+    expect(fn () => $legacy->catalogModel()->delete())->toThrow(QueryException::class);
 
     expect(fn () => app(InstallationService::class)->create($this->installationData))->toThrow(ValidationException::class);
     app(EquipmentOwnershipService::class)->transfer($same, $this->customer->id, $this->actor, 'Initial ownership');
     $legacy->catalogModel->templateSteps()->update(['title' => 'Updated check']);
+    (require database_path('migrations/2026_11_27_121000_backfill_equipment_catalog.php'))->up();
+    expect(EquipmentBrand::count())->toBe(1)->and(EquipmentModel::count())->toBe(1)
+        ->and($legacy->catalogModel->templateSteps()->sole()->title)->toBe('Updated check');
     $new = app(InstallationService::class)->create(array_replace($this->installationData, ['equipment_id' => $same->id]));
     expect($new->steps()->sole()->title)->toBe('Updated check')
         ->and($prior->steps()->sole()->getRawOriginal())->toBe($before);
@@ -322,6 +333,7 @@ it('enforces ownership transfer rules while preserving completed installations a
     equipmentCatalogUp();
     $service = app(EquipmentOwnershipService::class);
     $machine = $this->equipment->fresh();
+    $machine->catalogModel->templateSteps()->create(['title' => 'Check equipment']);
     $service->transfer($machine, $this->customer->id, $this->actor);
     $machine->refresh();
     $newOwner = Customer::create(['display_name' => 'New owner', 'quickbooks_id' => '201']);
@@ -332,6 +344,7 @@ it('enforces ownership transfer rules while preserving completed installations a
     app(InstallationProgressService::class)->startIfNeeded($installed);
     $product = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
     $link = app(InstallationProductService::class)->register($installed, $product->serial, $this->worker);
+    $installed->steps()->update(['is_done' => true]);
     app(InstallationProgressService::class)->completeIfAllDone($installed);
     $prior = $installed->fresh()->getRawOriginal();
     $previousOrder = $installed->workOrder()->firstOrFail()->getRawOriginal();
@@ -381,6 +394,19 @@ it('filters model choices by brand and prevents normalized duplicates and forged
     expect(fn () => app(EquipmentOwnershipService::class)->create(['equipment_brand_id' => $brand->id,
         'equipment_model_id' => $second->id, 'company' => 'Buyer', 'customer_id' => $this->customer->id], $this->actor))
         ->toThrow(ValidationException::class);
+
+    Role::create(['name' => 'Manager', 'guard_name' => 'web']);
+    $this->actor->syncRoles(['Manager']);
+    expect(Gate::forUser($this->actor)->allows('create', Equipment::class))->toBeTrue()
+        ->and(Gate::forUser($this->actor)->allows('transfer', $this->equipment))->toBeTrue();
+    Filament::setCurrentPanel(Filament::getPanel('manager'));
+    Livewire::test(ManageEquipmentBrands::class)->callTableAction('edit', $brand, ['name' => 'Heavy Equipment'])
+        ->assertHasNoTableActionErrors();
+    Livewire::test(ManageEquipmentModels::class)->callTableAction('edit', $first, ['name' => 'Forklift A'])
+        ->assertHasNoTableActionErrors();
+    expect($brand->fresh()->name)->toBe('Heavy Equipment')
+        ->and($first->fresh()->name)->toBe('Forklift A')
+        ->and($first->fresh()->equipment_brand_id)->toBe($brand->id);
 });
 
 it('copies the published model guide from the new Installation form', function () {

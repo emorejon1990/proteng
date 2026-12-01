@@ -46,8 +46,14 @@ class InvoiceClassificationService
             $requirements = $this->requirements->resolve($invoice, true, $filters);
             if ($type === 'installation') {
                 $equipment = Equipment::whereKey($configuration['equipment_id'] ?? null)->lockForUpdate()->first();
-                if (! $equipment || ! $equipment->templateStepsForNewInstallation()->exists()) {
+                if (! $equipment || (! array_key_exists('customer_id', $equipment->getAttributes())
+                    && ! $equipment->templateStepsForNewInstallation()->exists())) {
                     $this->fail('Select equipment with configured installation steps.');
+                }
+                try {
+                    $this->installations->validateEquipment($equipment, (int) $invoice->customer_id);
+                } catch (ValidationException $exception) {
+                    $this->fail($exception->getMessage());
                 }
                 foreach (['inst_manager_user_id' => 'Inst_Manager', 'worker_user_id' => 'Worker'] as $field => $role) {
                     $user = User::find($configuration[$field] ?? null);

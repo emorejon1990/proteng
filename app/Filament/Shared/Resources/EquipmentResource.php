@@ -43,7 +43,7 @@ class EquipmentResource extends Resource
                     Select::make('customer_id')->label('Current owner')->relationship('owner', 'display_name')->searchable()
                         ->required(fn (string $operation) => $operation === 'create')
                         ->disabledOn('edit')->helperText('Use Transfer ownership to change the customer.'),
-                    TextInput::make('company')->required(),
+                    TextInput::make('company')->label('Legacy company value')->visibleOn('edit'),
                     TextInput::make('identifier')->label('Equipment Identifier')->maxLength(255),
                     TextInput::make('physical_location')->maxLength(255),
                     TextInput::make('operational_status')->maxLength(255),
@@ -91,7 +91,7 @@ class EquipmentResource extends Resource
         return $infolist->schema([
             TextEntry::make('catalogModel.brand.name')->label('Brand')->getStateUsing(fn (Equipment $record) => $record->catalogModelForDisplay()?->brand?->name ?? $record->brand),
             TextEntry::make('catalogModel.name')->label('Model')->getStateUsing(fn (Equipment $record) => $record->catalogModelForDisplay()?->name ?? $record->model),
-            TextEntry::make('company'),
+            TextEntry::make('company')->label('Legacy company value'),
             TextEntry::make('owner.display_name')->label('Current owner')->placeholder('Unassigned'),
             TextEntry::make('physical_location'),
             TextEntry::make('operational_status'),
@@ -106,7 +106,7 @@ class EquipmentResource extends Resource
             ->columns([
                 TextColumn::make('catalogModel.brand.name')->label('Brand')->getStateUsing(fn (Equipment $record) => $record->catalogModelForDisplay()?->brand?->name ?? $record->brand),
                 TextColumn::make('catalogModel.name')->label('Model')->getStateUsing(fn (Equipment $record) => $record->catalogModelForDisplay()?->name ?? $record->model),
-                TextColumn::make('company'),
+                TextColumn::make('company')->label('Legacy company value'),
                 TextColumn::make('owner.display_name')->label('Current owner')->placeholder('Unassigned')->searchable(),
                 TextColumn::make('identifier')->label('Equipment Identifier')->searchable(),
             ])
