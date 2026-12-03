@@ -209,19 +209,30 @@ it('allows at most one installation to commit when two operators scan the same s
         app(InstallationProgressService::class)->startIfNeeded($installation);
     }
     $product = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
+    runInstallationInventoryRace([
+        ['installation' => $first->id, 'serial' => $product->serial],
+        ['installation' => $second->id, 'serial' => $product->serial],
+    ], function (PDO $database) {
+        expect((int) $database->query('select count(*) from installed_products')->fetchColumn())->toBe(1);
+        expect((int) $database->query("select count(*) from history where process = 'Installation registered'")->fetchColumn())->toBe(1);
+    });
+});
+
+function runInstallationInventoryRace(array $requests, Closure $assertDatabase): void
+{
     $file = sys_get_temp_dir().DIRECTORY_SEPARATOR.'proteng-installation-test-'.bin2hex(random_bytes(12)).'.sqlite';
     $workers = [];
 
     try {
         DB::statement('VACUUM INTO ?', [$file]);
-        foreach ([$first, $second] as $installation) {
+        foreach ($requests as $request) {
             $process = proc_open([PHP_BINARY, base_path('tests/Support/installation-concurrency-worker.php')],
                 [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path());
             if (! is_resource($process)) {
                 throw new RuntimeException('Unable to start an isolated installation worker.');
             }
             $workers[] = [$process, $pipes];
-            fwrite($pipes[0], json_encode(['file' => $file, 'installation' => $installation->id, 'serial' => $product->serial], JSON_THROW_ON_ERROR)."\n");
+            fwrite($pipes[0], json_encode(['file' => $file] + $request, JSON_THROW_ON_ERROR)."\n");
             fflush($pipes[0]);
             stream_set_timeout($pipes[1], 30);
             expect(trim(fgets($pipes[1]) ?: ''))->toBe('READY');
@@ -243,8 +254,7 @@ it('allows at most one installation to commit when two operators scan the same s
             expect($outcome)->toBeIn(['DONE', 'REJECTED', 'BLOCKED']);
         }
         $database = new PDO('sqlite:'.$file);
-        expect((int) $database->query('select count(*) from installed_products')->fetchColumn())->toBe(1);
-        expect((int) $database->query("select count(*) from history where process = 'Installation registered'")->fetchColumn())->toBe(1);
+        $assertDatabase($database);
         $database = null;
     } finally {
         foreach ($workers as [$process, $pipes]) {
@@ -262,7 +272,7 @@ it('allows at most one installation to commit when two operators scan the same s
             unlink($file);
         }
     }
-});
+}
 
 it('normalizes legacy catalogs and copies one shared guide without touching previous installations', function () {
     $legacy = $this->equipment;
@@ -426,6 +436,7 @@ function equipmentReviewFixture($test): array
 {
     equipmentCatalogUp();
     (require database_path('migrations/2026_12_03_100000_create_equipment_reviews.php'))->up();
+    (require database_path('migrations/2026_12_03_110000_add_equipment_review_return_tracking.php'))->up();
     DB::table('locations')->insert(['name' => 'Review']);
     DB::table('status')->insert(['name' => 'InProcess']);
     $equipment = $test->equipment->fresh();
@@ -506,12 +517,26 @@ it('replaces a damaged serial once and keeps the old installation record', funct
     $review = $service->start($this->worker, $data);
     $item = $review->items()->sole();
     expect(fn () => $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Damage'))->toThrow(ValidationException::class);
+    $service->save($this->worker, $review, ['items' => [$item->id => [
+        'zip_ties' => ['found' => 'defect', 'final' => 'pass', 'action' => 'Replaced', 'notes' => 'Damaged tie'],
+        'p_clamps' => ['found' => 'defect', 'final' => 'pass', 'action' => 'Tightened', 'notes' => 'Loose'],
+    ]]]);
+    expect(fn () => $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Fasteners', true))->toThrow(ValidationException::class);
+    expect($old->fresh()->removed_at)->toBeNull();
     $service->save($this->worker, $review, ['items' => [$item->id => ['physical' => ['found' => 'defect', 'notes' => 'Damage']]]]);
-    $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Damage');
-    $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Damage');
+    expect(fn () => $service->replace($this->worker, $review, $item->id, $replacement->serial, '', true))->toThrow(ValidationException::class);
+    $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Damage', true);
+    $different = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
+    expect(fn () => $service->replace($this->worker, $review, $item->id, $different->serial, 'Damage', true))
+        ->toThrow(ValidationException::class);
+    expect($different->fresh()->location_id)->toBe(44);
+    expect(fn () => $service->replace($this->worker, $review, $item->id, $replacement->serial, '', true))->toThrow(ValidationException::class);
+    $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Damage', true);
     expect($old->fresh()->removed_at)->not->toBeNull()
         ->and($old->fresh()->installation_id)->toBe($installation->id)
-        ->and($old->product->fresh()->location->name)->toBe('Review')
+        ->and($old->product->fresh()->location->name)->toBe('Field Return')
+        ->and($item->fresh()->received_at)->toBeNull()
+        ->and($item->fresh()->removal_confirmed_at)->not->toBeNull()
         ->and($item->fresh()->replacement_serial)->toBe($replacement->serial)
         ->and($replacement->fresh()->location->name)->toBe('Installed')
         ->and($equipment->installedProducts()->whereNull('removed_at')->sole()->product_id)->toBe($replacement->id)
@@ -520,6 +545,23 @@ it('replaces a damaged serial once and keeps the old installation record', funct
     $checks['physical'] = ['found' => 'defect', 'final' => 'pass', 'action' => 'Replaced', 'notes' => 'Damage'];
     $service->save($this->worker, $review, ['items' => [$item->id => $checks], 'electrical_present' => false], true);
     expect($service->start($this->worker, $data)->items()->sole()->serial)->toBe($replacement->serial);
+    expect($installation->installedProductHistory()->orderBy('id')->pluck('serial_number')->all())
+        ->toBe([$old->serial_number, $replacement->serial]);
+    expect(fn () => $service->receive($this->worker, $review, $item->id))->toThrow(AuthorizationException::class);
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    Livewire::test(ViewInstallation::class, ['record' => $installation->id])
+        ->assertSee($old->serial_number)->assertSee($replacement->serial)->assertSee('Removed');
+    Livewire::test(ListEquipment::class)->mountTableAction('installedProducts', $equipment)
+        ->assertSee($old->serial_number)->assertSee($replacement->serial);
+    Livewire::test(ListProducts::class)->mountTableAction('traceability', $replacement->fresh())
+        ->assertSee($old->serial_number.' replaced by '.$replacement->serial);
+    Livewire::test(App\Filament\Shared\Resources\EquipmentReviewResource\Pages\ViewEquipmentReview::class, ['record' => $review->id])
+        ->assertSee('pending office receipt')->callAction('confirmReceipt', ['item_id' => $item->id])
+        ->assertHasNoActionErrors()->assertSee('Received for evaluation');
+    $service->receive($this->actor, $review, $item->id);
+    expect($item->fresh()->received_by)->toBe($this->actor->id)
+        ->and($old->product->fresh()->location->name)->toBe('Review')
+        ->and($old->product->history()->where('process', 'Office receipt confirmed')->count())->toBe(1);
 });
 
 it('creates and resumes a review through Filament and restricts other workers', function () {
@@ -545,4 +587,25 @@ it('creates and resumes a review through Filament and restricts other workers', 
     expect(Gate::forUser($stranger)->allows('view', $review))->toBeFalse();
     expect(fn () => app(App\Services\EquipmentReviewService::class)->save($stranger, $review, ['notes' => 'Attempt']))
         ->toThrow(AuthorizationException::class);
+});
+
+it('keeps one field removal when operators concurrently request competing replacements', function () {
+    if (! function_exists('proc_open')) {
+        $this->markTestSkipped('Requires independent test processes.');
+    }
+    [$equipment, $installation, $old, $data] = equipmentReviewFixture($this);
+    $service = app(App\Services\EquipmentReviewService::class);
+    $review = $service->start($this->worker, $data);
+    $item = $review->items()->sole();
+    $service->save($this->worker, $review, ['items' => [$item->id => ['physical' => ['found' => 'defect', 'notes' => 'Damage']]]]);
+    $requests = [];
+    for ($i = 0; $i < 2; $i++) {
+        $replacement = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
+        $requests[] = ['review' => $review->id, 'item' => $item->id, 'serial' => $replacement->serial];
+    }
+    runInstallationInventoryRace($requests, function (PDO $database) {
+        expect((int) $database->query('select count(*) from installed_products where removed_at is null')->fetchColumn())->toBe(1);
+        expect((int) $database->query('select count(*) from products where location_id = 44')->fetchColumn())->toBe(1);
+        expect((int) $database->query("select count(*) from history where process = 'Field removal pending office receipt'")->fetchColumn())->toBe(1);
+    });
 });

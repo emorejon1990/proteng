@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -72,6 +73,16 @@ class Installation extends Model
     public function installedProducts(): HasMany
     {
         return $this->hasMany(InstalledProduct::class);
+    }
+
+    public function installedProductHistory(): Builder
+    {
+        return InstalledProduct::query()->where(function (Builder $query) {
+            $query->where('installation_id', $this->id);
+            if (\Illuminate\Support\Facades\Schema::hasColumn('installed_products', 'origin_installation_id')) {
+                $query->orWhere('origin_installation_id', $this->id);
+            }
+        });
     }
 
     public function assignment(): HasOne

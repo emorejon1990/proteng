@@ -15,7 +15,7 @@
                     <tr wire:key="installed-product-{{ $record->id }}">
                         <td class="p-2">{{ $record->serial_number ?? $record->product?->serial }}</td>
                         <td class="p-2">{{ $record->product?->asset?->name }}</td>
-                        <td class="p-2">{{ $record->installation_id }}</td>
+                        <td class="p-2">{{ $record->installation_id ?? ($record->origin_installation_id ? 'Replacement for #'.$record->origin_installation_id : null) }}</td>
                         <td class="p-2">{{ trim(($record->equipment?->brand ?? '').' '.($record->equipment?->model ?? '')) }}</td>
                         <td class="p-2">{{ $record->customer?->display_name }}</td>
                         <td class="p-2">{{ $record->workOrder?->name }}</td>

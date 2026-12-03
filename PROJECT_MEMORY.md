@@ -170,3 +170,23 @@ La sustitución requiere guardar primero un defecto. La operación usa una trans
 Despliegue posterior por el propietario. Ensayar en MySQL aislado, confirmar catálogos existentes Stock, Installed, Review, Ready e InProcess, y comprobar permisos y almacenamiento privado. Guardar una copia recuperable de MySQL y de storage/app/private, ensayar la restauración aislada y registrar el SHA previo. En ventana de mantenimiento aplicar únicamente php artisan migrate --force --path=database/migrations/2026_12_03_100000_create_equipment_reviews.php y regenerar las cachés habituales. Si falla, conservar estado y logs, verificar columnas y migraciones confirmadas debido al DDL de MySQL, y corregir hacia adelante o restaurar el punto verificado con sus fotos. No usar migrate:rollback para este módulo. Reconciliar escrituras posteriores si se requiere restaurar tras habilitar visitas.
 
 Validación: 166 pruebas (1603 aserciones) pasaron en SQLite aislado para Equipment Review, Installation, Assign Invoice, lotes QuickBooks simulados, PDF, Distribution, Refill y navegación. Tras acortar el nombre del índice compuesto para respetar el límite de MySQL y cerrar la validación de identidad y defectos, se repitieron los cuatro casos de Equipment Review (50 aserciones). Queda pendiente validar MySQL/InnoDB y recepción de oficina. No hubo migraciones de producción.
+
+### Correcciones finales de Equipment Reviews, PR #8
+
+La retirada exige una confirmación explícita, motivo y serial de Stock válido del mismo modelo. Solo los hallazgos de contenido o condición física del THIA permiten registrar la sustitución. Zip ties, P-clamps y fijaciones se pueden corregir conservando el producto. La decisión queda en removal_confirmed_at junto al responsable y motivo. El reintento idéntico conserva el resultado y una segunda sustitución del mismo ítem se rechaza.
+
+Los nuevos retiros mueven el serial a Field Return conservando el estado InProcess. El ítem conserva el momento de retirada y la recepción permanece pendiente mientras received_at sea nulo. Admin o Manager confirman el serial físicamente recibido. Solo entonces se registra usuario y fecha, se mueve a Review y se agrega la entrada de History. No se genera un rechazo de producción ni se inicia reciclaje o reparación. Los retiros previos del PR conservan sus datos y su ubicación. Una ubicación Review heredada no constituye confirmación de recepción.
+
+El reemplazo conserva customer_id y equipment_id de la revisión y registra origin_installation_id sin añadir una instalación ficticia ni reescribir el cliente de la Installation original. La procedencia se propaga al sustituir un reemplazo. Installation muestra ambos mediante installedProductHistory. Equipment e Installed Products distinguen retirado de instalado; los snapshots nuevos omiten los retirados. History conserva los dos seriales y el ID de revisión. No se hace backfill de reemplazos previos sin origen confirmado; su vínculo original permanece consultable desde Equipment Reviews.
+
+Despliegue por el propietario. Antes de la ventana, conservar el SHA anterior y ensayar la restauración en una copia MySQL/InnoDB de un respaldo consistente de la base y el almacenamiento privado. Confirmar que Stock, Review e Installed sean inequívocos y que la ubicación Field Return no esté duplicada. Con el servicio en mantenimiento, aplicar ambas migraciones pendientes en orden (Laravel omite la anterior si ya está registrada), comprobar su estado y regenerar cachés.
+
+```sh
+php artisan migrate --force --path=database/migrations/2026_12_03_100000_create_equipment_reviews.php --path=database/migrations/2026_12_03_110000_add_equipment_review_return_tracking.php
+php artisan migrate:status
+php artisan optimize
+```
+
+Si falla DDL o una validación, mantener mantenimiento, registrar el punto exacto y comprobar esquema, catálogo y registro migrations. Recuperar por corrección hacia adelante o restaurar el respaldo verificado y el código compatible si no hubo nuevas escrituras. Si ya hubo visitas o movimientos, reconciliar los cambios y fotos antes de restaurar. No utilizar migrate:rollback en estas migraciones.
+
+Validación final de las correcciones: 167 pruebas aprobadas y 1649 aserciones en SQLite aislado. Incluye dos procesos compitiendo por reemplazar el mismo serial, mantenimiento de fijaciones, rechazo de sustitución sin confirmación o motivo, recepción manual, historial de Installation, Equipment y seriales, Invoice opcional y regresiones de Installation, Distribution, Refill y QuickBooks simulado. No hubo ejecución en MySQL/InnoDB aislado porque no hay una conexión configurada. Quedan pendientes ese ensayo y la validación de restauración antes de producción.

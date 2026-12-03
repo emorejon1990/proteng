@@ -92,7 +92,7 @@ class EquipmentReviewService
                     $this->fail('items', 'Invalid review item.');
                 }
                 $findings = $this->findings($locked, $findings, self::PRODUCT);
-                if ($items[$id]->replaced_at && ! $this->hasDefect($findings)) {
+                if ($items[$id]->removal_confirmed_at && ! $this->hasDefect($findings)) {
                     $this->fail('items', 'Keep the detected defect in the findings for a replaced serial.');
                 }
                 $items[$id]->update(['findings' => $findings]);
@@ -128,10 +128,12 @@ class EquipmentReviewService
         }, 3);
     }
 
-    public function replace(User $actor, EquipmentReview $review, int $itemId, string $serial, string $reason): void
+    public function replace(User $actor, EquipmentReview $review, int $itemId, string $serial, string $reason, bool $confirmed = false): void
     {
         $serial = strtoupper(trim($serial));
-        Validator::make(compact('serial', 'reason'), ['serial' => 'required|max:255', 'reason' => 'required|max:2000'])->validate();
+        Validator::make(compact('serial', 'reason', 'confirmed'), [
+            'serial' => 'required|max:255', 'reason' => 'required|max:2000', 'confirmed' => 'accepted',
+        ])->validate();
         DB::transaction(function () use ($actor, $review, $itemId, $serial, $reason) {
             $equipment = Equipment::whereKey($review->equipment_id)->lockForUpdate()->firstOrFail();
             $locked = EquipmentReview::whereKey($review->id)->lockForUpdate()->firstOrFail();
@@ -144,7 +146,7 @@ class EquipmentReviewService
                 $this->fail('serial', 'Replacement already recorded or equipment ownership has changed.');
             }
             if (! $this->hasDefect($item->findings ?? [])) {
-                $this->fail('serial', 'Save a detected product defect before replacing the serial.');
+                $this->fail('serial', 'Save a defect in THIA content or physical condition before replacing the serial.');
             }
 
             $old = InstalledProduct::whereKey($item->installed_product_id)->lockForUpdate()->firstOrFail();
@@ -164,24 +166,59 @@ class EquipmentReviewService
                 'equipment_id' => $equipment->id, 'customer_id' => $locked->customer_id,
                 'product_id' => $replacement->id, 'serial_number' => $replacement->serial,
                 'registered_by' => $actor->id, 'installed_at' => now()->toDateString(),
+                'origin_installation_id' => $old->origin_installation_id ?? $old->installation_id,
             ]));
-            $old->forceFill(['removed_at' => now()])->saveQuietly();
+            $removedAt = now();
+            $old->forceFill(['removed_at' => $removedAt])->saveQuietly();
             $replacement->update(['location_id' => $installedLocation, 'status_id' => $installedStatus]);
-            $previous->update(['location_id' => $this->catalog->id('review_location'),
+            $previous->update(['location_id' => $this->catalog->id('field_return_location'),
                 'status_id' => $this->catalog->id('in_process_product_status'), 'work_order_id' => null]);
             $item->update(['replacement_installed_product_id' => $new->id, 'replacement_serial' => $replacement->serial,
-                'replacement_reason' => $reason, 'replaced_at' => now(), 'replaced_by' => $actor->id]);
-            $metadata = ['equipment_review_id' => $locked->id, 'old_serial' => $item->serial, 'new_serial' => $replacement->serial];
-            $previous->history()->create(['process' => 'Removed pending office evaluation', 'location' => 'Review',
-                'date' => now(), 'user_id' => $actor->id, 'description' => $reason, 'metadata' => $metadata]);
+                'replacement_reason' => $reason, 'replaced_at' => $removedAt, 'removal_confirmed_at' => $removedAt,
+                'replaced_by' => $actor->id]);
+            $metadata = ['equipment_review_id' => $locked->id, 'old_serial' => $item->serial, 'new_serial' => $replacement->serial,
+                'origin_installation_id' => $new->origin_installation_id, 'removal_confirmed' => true];
+            $description = 'THIA serial '.$item->serial.' replaced by '.$replacement->serial.'. '.$reason;
+            $previous->history()->create(['process' => 'Field removal pending office receipt', 'location' => 'Field Return',
+                'date' => now(), 'user_id' => $actor->id, 'description' => $description, 'metadata' => $metadata]);
             $replacement->history()->create(['process' => 'Installed during equipment review', 'location' => 'Installed',
-                'date' => now(), 'user_id' => $actor->id, 'description' => $reason, 'metadata' => $metadata]);
+                'date' => now(), 'user_id' => $actor->id, 'description' => $description, 'metadata' => $metadata]);
+        }, 3);
+    }
+
+    public function receive(User $actor, EquipmentReview $review, int $itemId): void
+    {
+        Gate::forUser($actor)->authorize('supervise', EquipmentReview::class);
+
+        DB::transaction(function () use ($actor, $review, $itemId) {
+            $locked = EquipmentReview::whereKey($review->id)->lockForUpdate()->firstOrFail();
+            $item = $locked->items()->findOrFail($itemId);
+            if ($item->received_at) {
+                return;
+            }
+            if (! $item->replaced_at) {
+                $this->fail('items', 'This serial has no recorded field removal.');
+            }
+            $removed = InstalledProduct::findOrFail($item->installed_product_id);
+            $product = Products::whereKey($removed->product_id)->lockForUpdate()->firstOrFail();
+            $reviewLocation = $this->catalog->id('review_location');
+            if (! $removed->removed_at || strcasecmp($product->serial ?? '', $item->serial) !== 0
+                || (int) $product->status_id !== $this->catalog->id('in_process_product_status')
+                || ! in_array((int) $product->location_id, [$this->catalog->id('field_return_location'), $reviewLocation], true)
+                || $product->work_order_id !== null) {
+                $this->fail('items', 'Inventory must be reviewed before this serial can be received.');
+            }
+            $product->update(['location_id' => $reviewLocation]);
+            $item->update(['received_at' => now(), 'received_by' => $actor->id]);
+            $product->history()->create(['process' => 'Office receipt confirmed', 'location' => 'Review',
+                'date' => now(), 'user_id' => $actor->id, 'description' => 'Physical receipt of '.$item->serial.' confirmed.',
+                'metadata' => ['equipment_review_id' => $locked->id, 'equipment_review_item_id' => $item->id, 'serial' => $item->serial]]);
         }, 3);
     }
 
     private function hasDefect(array $findings): bool
     {
-        return in_array('defect', array_column($findings, 'found'), true);
+        return in_array('defect', array_column(Arr::only($findings, ['content', 'physical']), 'found'), true);
     }
 
     public static function complete(array $findings, array $checks): bool

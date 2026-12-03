@@ -19,6 +19,7 @@ class ProductionCatalog
         'review_type' => ['wo_type', ['review']],
         'review_center' => ['work_centers', ['review']],
         'review_location' => ['locations', ['review']],
+        'field_return_location' => ['locations', ['field return']],
         'recycle_location' => ['locations', ['recycle']],
         'recycled_product_status' => ['status', ['recycled']],
         'new_order_status' => ['wo_status', ['new']],

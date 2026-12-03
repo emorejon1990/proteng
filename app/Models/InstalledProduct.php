@@ -59,6 +59,11 @@ class InstalledProduct extends Model
         return $this->belongsTo(Installation::class);
     }
 
+    public function originInstallation(): BelongsTo
+    {
+        return $this->belongsTo(Installation::class, 'origin_installation_id');
+    }
+
     public function equipment(): BelongsTo
     {
         return $this->belongsTo(Equipment::class);

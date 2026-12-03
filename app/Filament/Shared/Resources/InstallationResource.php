@@ -131,7 +131,7 @@ class InstallationResource extends Resource
                 ->schema([
                     Placeholder::make('installed_products')->hiddenLabel()
                         ->content(fn (?Installation $record) => view('filament.installations.installed-products', [
-                            'installedProducts' => $record?->installedProducts()->withTraceabilityDetails()->get() ?? collect(),
+                            'installedProducts' => $record?->installedProductHistory()->withTraceabilityDetails()->get() ?? collect(),
                         ])),
                 ]),
 

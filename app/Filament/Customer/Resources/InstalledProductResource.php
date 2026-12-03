@@ -75,6 +75,8 @@ class InstalledProductResource extends Resource
                 TextColumn::make('serial_number')
                     ->label('Serial')
                     ->searchable(),
+                TextColumn::make('installation_state')->label('Installation status')->badge()
+                    ->state(fn ($record) => $record->removed_at ? 'Removed' : 'Installed'),
 
                 TextColumn::make('installed_at')
                     ->label('Installed')

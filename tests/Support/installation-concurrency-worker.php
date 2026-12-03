@@ -24,7 +24,6 @@ try {
         'database.connections.sqlite.url' => null, 'database.connections.sqlite.foreign_key_constraints' => true,
         'database.connections.sqlite.busy_timeout' => 5000, 'cache.default' => 'array',
         'permission.cache.store' => 'array', 'production.catalog_ids' => []]);
-    $installation = Installation::findOrFail($data['installation']);
     $actor = User::findOrFail(1);
     echo "READY\n";
     flush();
@@ -32,7 +31,12 @@ try {
         throw new RuntimeException('Missing test barrier.');
     }
     try {
-        $app->make(InstallationProductService::class)->register($installation, $data['serial'], $actor);
+        if (isset($data['review'])) {
+            $review = App\Models\EquipmentReview::findOrFail($data['review']);
+            $app->make(App\Services\EquipmentReviewService::class)->replace($actor, $review, $data['item'], $data['serial'], 'Damaged THIA', true);
+        } else {
+            $app->make(InstallationProductService::class)->register(Installation::findOrFail($data['installation']), $data['serial'], $actor);
+        }
         echo "DONE\n";
     } catch (ValidationException) {
         echo "REJECTED\n";

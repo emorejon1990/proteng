@@ -9,6 +9,7 @@ use App\Models\EquipmentReview;
 use App\Models\Invoice;
 use App\Services\EquipmentReviewService;
 use Filament\Forms\Components\Actions;
+use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Grid;
@@ -80,17 +81,23 @@ class EquipmentReviewResource extends Resource
             ];
             if ($item->replacement_serial) {
                 $section[] = Placeholder::make('replacement_'.$item->id)->label('Replacement')
-                    ->content($item->replacement_serial.' / '.$item->replacement_reason.' / '.$item->replaced_at->toDateTimeString().' / Removed serial pending office evaluation');
+                    ->content(function () use ($item) {
+                        $receivedAt = $item->fresh()->received_at;
+
+                        return $item->replacement_serial.' / '.$item->replacement_reason.' / '.$item->replaced_at->toDateTimeString()
+                            .' / '.($receivedAt ? 'Received for evaluation '.$receivedAt->toDateTimeString() : 'Removed in field; pending office receipt');
+                    });
             } else {
                 $section[] = Actions::make([
                     Actions\Action::make('replace_'.$item->id)->label('Record replacement')
                         ->visible(fn (string $operation) => $operation === 'edit')
-                        ->modalDescription('Save the detected defect before recording a replacement from Stock.')
-                        ->form([TextInput::make('serial')->label('New serial')->required()->maxLength(255),
-                            Textarea::make('reason')->required()->maxLength(2000)])
+                        ->modalDescription('Save a defect in THIA content or physical condition before recording a replacement.')
+                        ->form([Checkbox::make('confirmed')->label('I confirm that the THIA product must be removed')->accepted(),
+                            TextInput::make('serial')->label('New serial')->required()->maxLength(255),
+                            Textarea::make('reason')->label('Reason for removal')->required()->maxLength(2000)])
                         ->action(function (array $data, Actions\Action $action) use ($record, $item) {
                             try {
-                                app(EquipmentReviewService::class)->replace(auth()->user(), $record, $item->id, $data['serial'], $data['reason']);
+                                app(EquipmentReviewService::class)->replace(auth()->user(), $record, $item->id, $data['serial'], $data['reason'], (bool) $data['confirmed']);
                             } catch (ValidationException $exception) {
                                 Notification::make()->title($exception->getMessage())->danger()->send();
                                 $action->halt();
