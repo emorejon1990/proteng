@@ -23,6 +23,7 @@ class InstalledProduct extends Model
 
     protected $casts = [
         'installed_at' => 'date',
+        'removed_at' => 'datetime',
         'warranty_expires_at' => 'date',
     ];
 

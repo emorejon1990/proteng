@@ -112,6 +112,11 @@ class EquipmentResource extends Resource
             ])
             ->actions([
                 Tables\Actions\ViewAction::make(),
+                Tables\Actions\Action::make('reviews')->label('THIA reviews')
+                    ->visible(fn () => EquipmentReviewResource::canAccess())
+                    ->url(fn (Equipment $record) => EquipmentReviewResource::getUrl('index', [
+                        'tableFilters' => ['equipment_id' => ['value' => $record->id]],
+                    ])),
                 Tables\Actions\Action::make('installedProducts')->label('Installed products')
                     ->authorize(fn (Equipment $record): bool => static::canView($record))
                     ->modalContent(fn (Equipment $record) => view('filament.installations.installed-products', [

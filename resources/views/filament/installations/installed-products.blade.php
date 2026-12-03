@@ -21,7 +21,7 @@
                         <td class="p-2">{{ $record->workOrder?->name }}</td>
                         <td class="p-2">{{ $record->installed_at?->toDateString() }}</td>
                         <td class="p-2">{{ $record->registrar?->name }}</td>
-                        <td class="p-2">{{ $record->product?->status?->name }}</td>
+                        <td class="p-2">{{ $record->removed_at ? 'Removed' : $record->product?->status?->name }}</td>
                         <td class="p-2">{{ $record->product?->location?->name }}</td>
                     </tr>
                 @endforeach

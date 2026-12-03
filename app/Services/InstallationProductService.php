@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Installation;
+use App\Models\Equipment;
 use App\Models\InstalledProduct;
 use App\Models\Products;
 use App\Models\User;
@@ -25,6 +26,7 @@ class InstallationProductService
         }
 
         return DB::transaction(function () use ($installation, $serial, $actor) {
+            Equipment::whereKey($installation->equipment_id)->lockForUpdate()->firstOrFail();
             $order = $installation->work_order_id
                 ? WorkOrder::whereKey($installation->work_order_id)->lockForUpdate()->firstOrFail()
                 : null;
@@ -33,7 +35,8 @@ class InstallationProductService
             abort_unless($gate->allows('update', $current)
                 || ($actor->hasRole('Worker') && $gate->allows('view', $current)), 403);
 
-            if (! $order || (int) $current->work_order_id !== (int) $order->id || ! $order->isInstallationOrder()
+            if (! $order || (int) $current->equipment_id !== (int) $installation->equipment_id
+                || (int) $current->work_order_id !== (int) $order->id || ! $order->isInstallationOrder()
                 || (string) $current->customer_quickbooks_id !== (string) $order->customer_quickbooks_id) {
                 $this->fail('This installation requires a valid Installation Work Order.');
             }

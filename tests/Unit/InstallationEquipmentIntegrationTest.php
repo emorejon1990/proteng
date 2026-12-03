@@ -421,3 +421,128 @@ it('copies the published model guide from the new Installation form', function (
         ->call('create')->assertHasNoFormErrors();
     expect($machine->installations()->sole()->steps()->sole()->title)->toBe('Model checklist');
 });
+
+function equipmentReviewFixture($test): array
+{
+    equipmentCatalogUp();
+    (require database_path('migrations/2026_12_03_100000_create_equipment_reviews.php'))->up();
+    DB::table('locations')->insert(['name' => 'Review']);
+    DB::table('status')->insert(['name' => 'InProcess']);
+    $equipment = $test->equipment->fresh();
+    $equipment->catalogModel->templateSteps()->create(['title' => 'Install']);
+    app(EquipmentOwnershipService::class)->transfer($equipment, $test->customer->id, $test->actor);
+    $installation = app(InstallationService::class)->create($test->installationData);
+    app(InstallationProgressService::class)->startIfNeeded($installation);
+    $source = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
+    $old = app(InstallationProductService::class)->register($installation, $source->serial, $test->worker);
+
+    return [$equipment->fresh(), $installation, $old, [
+        'equipment_id' => $equipment->id, 'customer_id' => $test->customer->id, 'visited_on' => '2026-12-03',
+    ]];
+}
+
+it('saves draft findings and completes only after all THIA and applicable electrical checks', function () {
+    [$equipment, $installation, $old, $data] = equipmentReviewFixture($this);
+    $second = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
+    app(InstallationProductService::class)->register($installation, $second->serial, $this->worker);
+    $service = app(App\Services\EquipmentReviewService::class);
+    $review = $service->start($this->worker, $data);
+    expect($review->items()->count())->toBe(2)->and($review->invoice_id)->toBeNull();
+    $later = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
+    app(InstallationProductService::class)->register($installation, $later->serial, $this->worker);
+    expect($review->items()->count())->toBe(2);
+    expect(fn () => $service->start($this->actor, $data))->toThrow(ValidationException::class);
+    expect(fn () => $service->save($this->worker, $review, [], true))->toThrow(ValidationException::class);
+    $checks = array_fill_keys(array_keys($service::PRODUCT), ['found' => 'pass', 'final' => 'pass']);
+    $checks['zip_ties'] = ['found' => 'defect', 'action' => 'Replaced', 'final' => 'pass', 'notes' => 'Cracked'];
+    $id = $review->items()->first()->id;
+    \Illuminate\Support\Facades\Storage::fake('local');
+    $photo = 'equipment-reviews/'.$review->id.'/evidence.jpg';
+    \Illuminate\Support\Facades\Storage::disk('local')->put($photo, 'review photo fixture');
+    $checks['zip_ties']['photos'] = [$photo];
+    $service->save($this->worker, $review, ['items' => [$id => $checks]]);
+    expect($review->items()->findOrFail($id)->findings['zip_ties']['action'])->toBe('Replaced')
+        ->and($review->items()->findOrFail($id)->findings['zip_ties']['photos'])->toBe([$photo]);
+    $electrical = array_fill_keys(array_keys($service::ELECTRICAL), ['found' => 'pass', 'final' => 'pass']);
+    $items = $review->items()->pluck('id')->mapWithKeys(fn ($item) => [$item => $checks])->all();
+    $request = ['items' => $items, 'electrical_present' => true, 'sound_present' => true, 'electrical_findings' => $electrical];
+    $missingSound = $request;
+    unset($missingSound['electrical_findings']['sound']);
+    expect(fn () => $service->save($this->worker, $review, $missingSound, true))->toThrow(ValidationException::class);
+    $review = $service->save($this->worker, $review, $request, true);
+    expect($review->closed_by)->toBe($this->worker->id)->and($review->electrical_findings['button']['final'])->toBe('pass')
+        ->and($review->electrical_findings['light']['final'])->toBe('pass')->and($review->electrical_findings['sound']['final'])->toBe('pass');
+    expect(fn () => $service->save($this->worker, $review, ['notes' => 'Changed']))->toThrow(AuthorizationException::class);
+});
+
+it('uses local customer invoices and preserves review history after an ownership transfer', function () {
+    [$equipment, $installation, $old, $data] = equipmentReviewFixture($this);
+    $invoice = App\Models\Invoice::create(['customer_id' => $this->customer->id, 'invoice_number' => 'RV-101',
+        'quickbooks_id' => '1001', 'realm_id' => 'fixture', 'total' => 100, 'balance' => 100, 'status' => 'open']);
+    $other = Customer::create(['display_name' => 'Next owner', 'quickbooks_id' => '201']);
+    $otherInvoice = App\Models\Invoice::create(['customer_id' => $other->id, 'quickbooks_id' => '1002',
+        'realm_id' => 'fixture', 'total' => 100, 'balance' => 100, 'status' => 'open']);
+    $service = app(App\Services\EquipmentReviewService::class);
+    expect(fn () => $service->start($this->actor, array_replace($data, ['customer_id' => $other->id])))->toThrow(ValidationException::class);
+    expect(fn () => $service->start($this->actor, $data + ['invoice_id' => $otherInvoice->id]))->toThrow(ValidationException::class);
+    $review = $service->start($this->actor, $data + ['invoice_id' => $invoice->id]);
+    $checks = array_fill_keys(array_keys($service::PRODUCT), ['found' => 'pass', 'final' => 'pass']);
+    $service->save($this->actor, $review, ['items' => [$review->items()->sole()->id => $checks], 'electrical_present' => false], true);
+    $second = $service->start($this->worker, $data);
+    expect(fn () => $service->linkInvoice($this->worker, $second, $invoice->id))->toThrow(ValidationException::class);
+    $service->save($this->worker, $second, ['items' => [$second->items()->sole()->id => $checks], 'electrical_present' => false], true);
+    $installation->steps()->update(['is_done' => true]);
+    app(InstallationProgressService::class)->completeIfAllDone($installation);
+    app(EquipmentOwnershipService::class)->transfer($equipment, $other->id, $this->actor);
+    $service->linkInvoice($this->actor, $second, $invoice->id);
+    expect($review->fresh()->invoice_id)->toBe($invoice->id)->and($second->fresh()->invoice_id)->toBe($invoice->id)
+        ->and($second->fresh()->customer_id)->toBe($this->customer->id)->and($second->items()->sole()->serial)->toBe($old->serial_number);
+});
+
+it('replaces a damaged serial once and keeps the old installation record', function () {
+    [$equipment, $installation, $old, $data] = equipmentReviewFixture($this);
+    $replacement = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
+    $service = app(App\Services\EquipmentReviewService::class);
+    $review = $service->start($this->worker, $data);
+    $item = $review->items()->sole();
+    expect(fn () => $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Damage'))->toThrow(ValidationException::class);
+    $service->save($this->worker, $review, ['items' => [$item->id => ['physical' => ['found' => 'defect', 'notes' => 'Damage']]]]);
+    $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Damage');
+    $service->replace($this->worker, $review, $item->id, $replacement->serial, 'Damage');
+    expect($old->fresh()->removed_at)->not->toBeNull()
+        ->and($old->fresh()->installation_id)->toBe($installation->id)
+        ->and($old->product->fresh()->location->name)->toBe('Review')
+        ->and($item->fresh()->replacement_serial)->toBe($replacement->serial)
+        ->and($replacement->fresh()->location->name)->toBe('Installed')
+        ->and($equipment->installedProducts()->whereNull('removed_at')->sole()->product_id)->toBe($replacement->id)
+        ->and($replacement->history()->count())->toBe(1);
+    $checks = array_fill_keys(array_keys($service::PRODUCT), ['found' => 'pass', 'final' => 'pass']);
+    $checks['physical'] = ['found' => 'defect', 'final' => 'pass', 'action' => 'Replaced', 'notes' => 'Damage'];
+    $service->save($this->worker, $review, ['items' => [$item->id => $checks], 'electrical_present' => false], true);
+    expect($service->start($this->worker, $data)->items()->sole()->serial)->toBe($replacement->serial);
+});
+
+it('creates and resumes a review through Filament and restricts other workers', function () {
+    [$equipment, $installation, $old, $data] = equipmentReviewFixture($this);
+    $this->actingAs($this->worker);
+    Filament::setCurrentPanel(Filament::getPanel('worker'));
+    Livewire::test(App\Filament\Shared\Resources\EquipmentReviewResource\Pages\CreateEquipmentReview::class)
+        ->set('data.customer_id', $data['customer_id'])
+        ->set('data.equipment_id', $data['equipment_id'])
+        ->set('data.visited_on', $data['visited_on'])
+        ->call('create')->assertHasNoFormErrors();
+    $review = App\Models\EquipmentReview::sole();
+    $id = $review->items()->sole()->id;
+    $checks = array_fill_keys(array_keys(App\Services\EquipmentReviewService::PRODUCT), ['found' => 'pass', 'final' => 'pass']);
+    $page = Livewire::test(App\Filament\Shared\Resources\EquipmentReviewResource\Pages\EditEquipmentReview::class, ['record' => $review->id])
+        ->assertSee($old->serial_number)
+        ->fillForm(['items' => [$id => $checks], 'electrical_present' => 0])->call('save')->assertHasNoFormErrors();
+    $page->assertSee('1 / 1 products reviewed')->callAction('closeReview')->assertHasNoActionErrors();
+    expect($review->fresh()->closed_by)->toBe($this->worker->id);
+    Livewire::test(App\Filament\Shared\Resources\EquipmentReviewResource\Pages\ViewEquipmentReview::class, ['record' => $review->id])
+        ->assertSee($old->serial_number)->assertSee('1 / 1 products reviewed');
+    $stranger = User::create(['name' => 'Other worker', 'email' => 'other-review-worker@example.test', 'password' => 'test'])->assignRole('Worker');
+    expect(Gate::forUser($stranger)->allows('view', $review))->toBeFalse();
+    expect(fn () => app(App\Services\EquipmentReviewService::class)->save($stranger, $review, ['notes' => 'Attempt']))
+        ->toThrow(AuthorizationException::class);
+});
