@@ -13,7 +13,7 @@ class QboScheduler
     public function __invoke(QboEngine $engine): void
     {
         Cache::put('qbo.scheduler', now()->toIso8601String(), 86400);
-        if (! Schema::hasTable('qbo_runs')) {
+        if (! Schema::hasTable('qbo_incidents')) {
             return;
         }
         $depth = Queue::connection('database')->size('quickbooks');

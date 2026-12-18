@@ -8,6 +8,7 @@ use App\Models\Customer;
 use App\Models\Invoice;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -36,6 +37,44 @@ class QboEngine
 
     public function enqueue(string $entity, bool $full = false, ?string $id = null, bool $scheduled = false): ?int
     {
+        try {
+            return $this->reserve($entity, $full, $id, $scheduled);
+        } catch (UniqueConstraintViolationException $e) {
+            // The unique active slot arbitrates concurrent scheduler and HTTP requests.
+            if (DB::table('qbo_runs')->where('active', config('qbo.realm').':'.$entity)->exists()) {
+                return null;
+            }
+            throw $e;
+        }
+    }
+
+    public function nextDue(string $entity, ?object $previous, ?object $baseline): CarbonImmutable
+    {
+        $now = CarbonImmutable::now('UTC');
+        $days = max(1, (int) config('qbo.full_days'));
+        $minutes = max(1, (int) config("qbo.minutes.$entity"));
+        if (! $previous) {
+            return $now;
+        }
+        if ($previous->status === 'failed') {
+            if ($previous->error === 'coverage' && $previous->mode === 'cdc') {
+                return $now;
+            }
+            $end = CarbonImmutable::parse($previous->finished);
+
+            return in_array($previous->error, ['transport', 'upstream', 'timeout', 'rate', 'throttle', 'interrupted'])
+                ? $end->addMinutes(max(30, $minutes)) : $end->addDays($days);
+        }
+        if (! $baseline) {
+            return $now;
+        }
+
+        return min(CarbonImmutable::parse($previous->started)->addMinutes($minutes),
+            CarbonImmutable::parse($baseline->started)->addDays($days));
+    }
+
+    private function reserve(string $entity, bool $full, ?string $id, bool $scheduled): ?int
+    {
         if (! isset(self::MODELS[$entity])) {
             throw new QboFailure('entity');
         }
@@ -56,27 +95,17 @@ class QboEngine
             $previous = (clone $history)->latest('id')->first();
             $baseline = (clone $history)->where('mode', 'full')->whereIn('status', ['completed', 'partial'])->latest('id')->first();
             $days = max(1, (int) config('qbo.full_days'));
-            $minutes = max(1, (int) config("qbo.minutes.$entity"));
             // A partial scan is not a checkpoint. Carry its outstanding IDs into the next window.
             $source = (clone $history)->whereIn('status', ['completed', 'partial'])->latest('id')->first();
             $carry = $source?->status === 'partial' ? $source->id : null;
             $from = max($last?->started, $baseline?->started);
             $full = $full || ! $baseline || CarbonImmutable::parse($baseline->started)->addDays($days)->lte($now)
             || CarbonImmutable::parse($from)->subSeconds(max(1, config('qbo.overlap')))->lte($now->subDays(30));
-            if ($scheduled && $previous) {
-                if ($previous->status === 'failed') {
-                    if ($previous->error === 'coverage' && $previous->mode === 'cdc') {
-                        $full = true;
-                    } elseif (in_array($previous->error, ['transport', 'upstream', 'timeout', 'rate', 'throttle', 'interrupted'])) {
-                        if (CarbonImmutable::parse($previous->finished)->addMinutes(max(30, $minutes))->gt($now)) {
-                            return null;
-                        }
-                    } elseif (CarbonImmutable::parse($previous->finished)->addDays($days)->gt($now)) {
-                        return null;
-                    }
-                } elseif (! $full && CarbonImmutable::parse($previous->started)->addMinutes($minutes)->gt($now)) {
-                    return null;
-                }
+            if ($scheduled && $this->nextDue($entity, $previous, $baseline)->gt(CarbonImmutable::now('UTC'))) {
+                return null;
+            }
+            if ($previous?->error === 'coverage' && $previous->mode === 'cdc') {
+                $full = true;
             }
             $run = DB::table('qbo_runs')->insertGetId(['realm' => $realm, 'entity' => $entity, 'mode' => $id !== null ? 'single' : ($full ? 'full' : 'cdc'), 'active' => $active, 'checkpoint' => $last?->started, 'scan_from' => $from, 'carry_run' => $carry, 'due' => $now, 'created_at' => $now, 'updated_at' => $now, 'discovered' => $id !== null, 'automatic' => $scheduled]);
             if ($id !== null) {
@@ -91,6 +120,10 @@ class QboEngine
     public function retry(string $entity): ?int
     {
         $source = DB::table('qbo_runs')->where('realm', config('qbo.realm'))->where('entity', $entity)->latest('id')->first();
+        if ($source?->mode === 'single' && $source->status === 'completed') {
+            $source = DB::table('qbo_runs')->where('realm', config('qbo.realm'))->where('entity', $entity)
+                ->whereIn('mode', ['full', 'cdc'])->latest('id')->first();
+        }
         if (! $source || ! in_array($source->status, ['failed', 'partial'])) {
             return null;
         }
@@ -160,7 +193,11 @@ class QboEngine
                                 throw $failure;
                             }
                             $this->guard($run->realm);
-                            $record->update(['result' => 'failed', 'error' => $failure->reason]);
+                            DB::transaction(function () use ($id, $record, $entry, $failure) {
+                                $record->update(['result' => 'failed', 'error' => $failure->reason]);
+                                $this->incident($id, $entry->remote, $failure->reason);
+                                $this->lock->assertOwned();
+                            });
                         }
                         $entry = null;
                         if (microtime(true) >= $deadline) {
@@ -170,7 +207,10 @@ class QboEngine
                     if (! (clone $entries)->where('result', 'pending')->exists()) {
                         $this->guard($run->realm);
                         $bad = (clone $entries)->where('result', 'failed')->exists();
-                        $query->update(['status' => $bad ? 'partial' : 'completed', 'finished' => now(), 'active' => null, 'error' => $bad ? 'records' : null, 'updated_at' => now()]);
+                        DB::transaction(function () use ($query, $bad) {
+                            $query->update(['status' => $bad ? 'partial' : 'completed', 'finished' => now(), 'active' => null, 'error' => $bad ? 'records' : null, 'updated_at' => now()]);
+                            $this->lock->assertOwned();
+                        });
                         if ($bad) {
                             Log::warning('QBO partial', ['run' => $id]);
                         }
@@ -192,14 +232,28 @@ class QboEngine
                 $this->lock->assertOwned();
                 if ($failure->temporary && $attempt < 5) {
                     $delay = max($failure->delay, 5 * 2 ** $attempt) + random_int(1, 8);
-                    $query->update(['due' => now()->addSeconds($delay), 'error' => $failure->reason, 'retries' => $run->retries + 1, 'updated_at' => now()]);
+                    DB::transaction(function () use ($id, $entry, $query, $failure, $run, $delay) {
+                        $due = now()->addSeconds($delay);
+                        $this->incident($id, $entry?->remote, $failure->reason, $due);
+                        $query->update(['due' => $due, 'error' => $failure->reason, 'retries' => $run->retries + 1, 'updated_at' => now()]);
+                        $this->lock->assertOwned();
+                    });
                     $this->dispatch($id, $delay);
                 } else {
-                    $query->update(['status' => 'failed', 'error' => $failure->reason, 'active' => null, 'finished' => now(), 'updated_at' => now()]);
+                    DB::transaction(function () use ($id, $entry, $failure, $query) {
+                        $this->incident($id, $entry?->remote, $failure->reason);
+                        $query->update(['status' => 'failed', 'error' => $failure->reason, 'active' => null, 'finished' => now(), 'updated_at' => now()]);
+                        $this->lock->assertOwned();
+                    });
                     Log::warning('QBO stopped', ['run' => $id, 'reason' => $failure->reason]);
                 }
             }
         }, false, 85);
+    }
+
+    private function incident(int $run, ?string $remote, string $reason, ?\DateTimeInterface $retry = null): void
+    {
+        DB::table('qbo_incidents')->insert(['run_id' => $run, 'remote' => $remote, 'reason' => $reason, 'occurred' => now(), 'retry_at' => $retry]);
     }
 
     private function failure(\Throwable $e): QboFailure
@@ -263,7 +317,11 @@ class QboEngine
         $entity = $run->entity;
         $id = $entry->remote;
         $model = self::MODELS[$entity];
-        $matches = $model::where('quickbooks_id', $id)->limit(2)->get();
+        $lookup = $model::where('quickbooks_id', $id)->limit(2);
+        if ($entity === 'Invoice' && $entry->action !== 'read') {
+            $lookup->lockForUpdate();
+        }
+        $matches = $lookup->get();
         if ($matches->count() > 1) {
             throw new QboFailure('ambiguous');
         }
@@ -276,7 +334,7 @@ class QboEngine
                 }
             }
 
-            return ['result' => $entry->action, 'review' => true];
+            return ['result' => $entry->action, 'review' => true, 'operation' => $existing instanceof Invoice ? $existing->operation_status : null];
         }
         $row = $this->reader->find($entity, $id);
         if (QuickBooksReadGateway::entityRef($row['Id'] ?? null) !== $id) {
@@ -290,10 +348,11 @@ class QboEngine
                 throw new QboFailure('data');
             }
             if ($status === 'excluded' || ($status === 'review' && ! $existing && ! Invoice::where('quickbooks_id', $id)->exists())) {
-                return ['result' => $status, 'review' => $status === 'review'];
+                return ['result' => $status, 'review' => $status === 'review', 'operation' => $status === 'review' ? 'requires_review' : 'out_of_scope'];
             }
             $changed = ! InvoiceSyncService::payloadMatches($existing?->raw_payload, $row);
-            $review = $status === 'review';
+            $operation = Invoice::where('quickbooks_id', $id)->value('operation_status');
+            $review = in_array($operation, ['requires_review', 'sync_conflict'], true);
         } else {
             if ($entity === 'Customer' && empty($row['DisplayName'])) {
                 throw new QboFailure('data');
@@ -309,6 +368,6 @@ class QboEngine
             $review = false;
         }
 
-        return ['result' => ! $existing ? 'created' : ($changed ? 'updated' : 'unchanged'), 'review' => $review];
+        return ['result' => ! $existing ? 'created' : ($changed ? 'updated' : 'unchanged'), 'review' => $review, 'operation' => $operation ?? null];
     }
 }

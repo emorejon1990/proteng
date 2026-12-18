@@ -16,6 +16,8 @@ class QuickBooksSyncLock
 
     private ?Lock $lock = null;
 
+    private int $expiresAt = 0;
+
     public function run(callable $callback, bool $invoiceBatch = false, int $seconds = 3600): mixed
     {
         if ($this->held) {
@@ -27,11 +29,13 @@ class QuickBooksSyncLock
         if (! $store->getStore() instanceof LockProvider || (! app()->environment('testing') && config('cache.default') === 'array')) {
             throw new \RuntimeException('A shared atomic cache is required for synchronization.');
         }
+        $expiresAt = now()->timestamp + $seconds;
         $lock = $store->lock(self::KEY, $seconds);
         if (! $lock->get()) {
             throw new \RuntimeException('Another QuickBooks synchronization is running. Retry after it finishes.');
         }
         $this->held = true;
+        $this->expiresAt = $expiresAt;
         $this->lock = $lock;
         try {
             if (! $invoiceBatch && Schema::hasTable('invoice_sync_sessions')) {
@@ -51,7 +55,8 @@ class QuickBooksSyncLock
 
     public function assertOwned(): void
     {
-        if ($this->held && ! $this->lock?->isOwnedByCurrentProcess()) {
+        // Some stores retain an expired owner until the next acquisition.
+        if ($this->held && (now()->timestamp >= $this->expiresAt || ! $this->lock?->isOwnedByCurrentProcess())) {
             throw new \RuntimeException('Synchronization lock expired or was lost. No further writes are allowed.');
         }
     }

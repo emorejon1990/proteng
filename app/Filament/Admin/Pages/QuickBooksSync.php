@@ -23,6 +23,19 @@ class QuickBooksSync extends Page
 
     protected static string $view = 'filament.admin.pages.quick-books-sync';
 
+    public int $historyPage = 1;
+
+    public int $detailPage = 1;
+
+    public ?int $selectedRun = null;
+
+    public function inspectRun(int $id): void
+    {
+        abort_unless(static::canAccess(), 403);
+        $this->selectedRun = $id;
+        $this->detailPage = 1;
+    }
+
     #[Locked]
     public array $selectiveReport = [];
 
@@ -161,7 +174,7 @@ class QuickBooksSync extends Page
                     Notification::make()->title('Invoice sync unavailable')->danger()->send();
                 }
             }),
-            Action::make('syncAll')->label('Sync All')->action(fn () => $this->queueSync()),
+            Action::make('syncAll')->label('Sync now')->action(fn () => $this->queueSync()),
             Action::make('reconcile')->requiresConfirmation()->action(fn () => $this->queueSync(full: true)),
             Action::make('retryFailed')->label('Retry failed records')->action(fn () => $this->queueSync(retry: true)),
         ];
@@ -171,6 +184,11 @@ class QuickBooksSync extends Page
     {
         abort_unless(static::canAccess(), 403);
         $queued = 0;
+        if (! Schema::hasTable('qbo_incidents')) {
+            Notification::make()->title('Finish the QuickBooks database upgrade before starting a new run.')->warning()->send();
+
+            return;
+        }
         try {
             foreach ($entities as $entity) {
                 $engine = app(QboEngine::class);
@@ -179,7 +197,7 @@ class QuickBooksSync extends Page
                     $queued++;
                 }
             }
-            Notification::make()->title($queued ? "$queued QuickBooks runs queued" : 'No eligible runs')->info()->send();
+            Notification::make()->title($queued ? "$queued QuickBooks runs queued" : 'Already in progress or nothing to retry')->info()->send();
         } catch (\Throwable) {
             Notification::make()->title("Queued $queued runs. Check company, connection and migrations.")->danger()->send();
         }

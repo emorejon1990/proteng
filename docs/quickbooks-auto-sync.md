@@ -57,10 +57,11 @@ DB_QUEUE_RETRY_AFTER=120
 
 El motor fuerza la conexión database y la cola quickbooks. No cambiar los valores globales si afectan otras colas sin revisar su uso. Mantener retry_after mayor que el bloqueo de 85 s y el timeout de 70 s. Lotes de 1 a 25, recomendados de 10 a 25. Verificar la presencia de jobs, failed_jobs, cache y cache_locks.
 
-Solo en una ventana autorizada, con el código revisado y respaldo validado, ejecutar la migración aditiva y regenerar la configuración.
+Solo en una ventana autorizada, con el código revisado y respaldo validado, ejecutar las dos migraciones aditivas y regenerar la configuración.
 
 ```sh
 php artisan migrate --force --path=database/migrations/2026_12_18_100000_create_qbo_runs.php
+php artisan migrate --force --path=database/migrations/2026_12_18_110000_add_qbo_monitoring.php
 php artisan config:cache
 php artisan schedule:list
 ```
@@ -77,14 +78,23 @@ Ensayar primero con una compañía sandbox autorizada, base aislada y una lectur
 
 ## Monitorización y recuperación
 
-- Filament → QuickBooks Sync requiere Admin sin Customer. Muestra el último acceso, latidos, profundidad de cola, cifras por entidad, los últimos 30 trabajos y hasta 100 incidencias por trabajo. Para historiales más amplios consultar qbo_runs y qbo_entries por run_id en modo de lectura. El último latido del worker indica actividad, no garantiza que el servicio siga vivo.
+- Filament → QuickBooks Sync requiere Admin sin Customer. Instalar ambas migraciones antes de arrancar el worker. Si ya se utilizó la primera versión del PR, detener ordenadamente el worker antes de la segunda migración. Los resultados anteriores conservan su indicador de revisión. No se inventan conflictos históricos ni motivos de reintento ausentes.
+- El panel consulta la cola database y las ejecuciones cada 15 segundos. El scheduler y el panel comparten el mismo cálculo de fechas UTC. Verde indica actividad o éxito, amarillo indica trabajo o revisión, rojo requiere atención y gris indica ausencia de información o automatización desactivada. El latido del worker proviene de la cola quickbooks, incluso cuando está esperando. Caduca a los dos minutos y el del scheduler a los tres. Un trabajo sin avance durante cinco minutos genera una alerta. La conexión se muestra según la compañía configurada, los fallos OAuth y la última lectura real. Abrir el panel no hace llamadas a Intuit.
+- Run history pagina diez ejecuciones. Inspect muestra hasta veinte incidentes y veinte resultados con problemas por página. qbo_incidents registra por ejecución el ID afectado, categoría, hora y próximo intento, sin cabeceras, tokens, respuestas ni mensajes remotos. Una recuperación conserva los incidentes históricos. Los errores activos se calculan sobre la última ejecución de cada entidad.
+- Las cifras de cada tarjeta corresponden a su última ejecución. Un registro puede estar sincronizado y al mismo tiempo excluido, en revisión o en conflicto. qbo_entries.operation conserva la decisión de ese momento. Open invoice reviews consulta las facturas actuales de la compañía y mantiene visibles las revisiones pendientes aunque CDC no devuelva cambios.
 - Revisar los avisos QBO del canal Laravel, php artisan queue:failed y la cola dedicada. Laravel recupera reservas vencidas. Si una continuación desaparece, el scheduler la repone cuando la cola está vacía y hay más de cinco minutos sin progreso. No borrar la caché ni forzar la liberación de un bloqueo activo.
 - Transporte, timeout, 5xx y 429 usan hasta cinco intentos con espera exponencial y jitter. Un 429 respeta Retry-After en segundos y frena la compañía. El límite local es 400 lecturas por minuto compartidas por este motor. Las fallas transitorias agotadas en descubrimiento esperan al menos 30 minutos antes de otro ciclo. Revisar oauth y realm antes de reconectar la compañía original. No reemplazar IDs en la base.
 - En partial consultar las entradas failed. Los datos inválidos sin cambio de versión quedan en cuarentena durante CDC automático. Corregir el origen o el mapeo autorizado y pulsar Retry failed records. Se repite la ventana no confirmada con sus pendientes. Reconcile recorre las tres entidades. El botón confirma encolado, nunca éxito anticipado.
 - Desactivación reversible con QBO_AUTO_SYNC=false y actualización de configuración. Esto detiene nuevos ciclos automáticos. Para detener trabajos pendientes parar el servicio dedicado de forma ordenada. El scheduler puede reponer continuaciones pendientes, pero no las ejecuta. Conservar jobs, qbo_runs y qbo_entries. No ejecutar rollback destructivo. Si hay que revertir código, mantener el worker parado y reconciliar las escrituras posteriores al respaldo.
 
+## Pruebas de aceptación de la ampliación
+
+La suite QboEngineTest emplea respuestas HTTP simuladas y prohíbe conexiones ajenas al simulador. Comprueba la ejecución de las tres entidades con la cola database, la salida del administrador antes de consumir los trabajos, la coincidencia de acciones manuales con el scheduler y las nueve lecturas GET de la carga y el siguiente CDC. La renovación de credenciales OAuth es independiente de las lecturas de datos.
+
+Dos procesos PHP compiten por el mismo bloqueo de base de datos durante una lectura. También se prueban la entrega duplicada, la pérdida de continuación, la caducidad del propietario, los fallos de red y los reintentos. Las pruebas Livewire contrastan los resultados con la base, verifican permisos y comprueban que el historial sigue visible después de recuperarse. La prueba de factura anulada y eliminada compara los datos de órdenes, distribución, productos, seriales, equipo, instalaciones, revisiones y movimientos antes y después.
+
 ## Validación local
 
 Usar una configuración de prueba aislada sin bootstrap/cache/config.php heredado. Fijar APP_CONFIG_CACHE a una ruta de caché de pruebas inexistente, APP_ENV=testing, DB_CONNECTION=sqlite, DB_DATABASE=:memory: y CACHE_STORE=array. Ejecutar php vendor/bin/pest tests/Unit/QboEngineTest.php y después la regresión. No usar bases de producción.
 
-La suite completa previa a los últimos casos dio 456 aprobadas y 88 fallidas. Los 62 fallos unitarios también aparecen al ejecutar las cuatro suites de facturas sobre el código de d25e1d3, incluidos contratos antiguos de selección fija y Apply. Las 26 pruebas Feature fallan al preparar SQLite por el UPDATE con JOIN de 2026_01_15_010000, reproducido en main. No reactivar Apply ni cambiar clasificaciones para satisfacer contratos antiguos. La nueva suite aislada pasó 19 casos y 108 aserciones. Quedan pendientes MySQL real, carga, comprobación del VPS y una compañía de pruebas autorizada.
+La suite completa previa a los últimos casos dio 456 aprobadas y 88 fallidas. Los 62 fallos unitarios también aparecen al ejecutar las cuatro suites de facturas sobre el código de d25e1d3, incluidos contratos antiguos de selección fija y Apply. Las 26 pruebas Feature fallan al preparar SQLite por el UPDATE con JOIN de 2026_01_15_010000, reproducido en main. No reactivar Apply ni cambiar clasificaciones para satisfacer contratos antiguos. La ampliación pasó 23 casos y 180 aserciones en QboEngineTest. En la regresión dirigida pasaron 157 pruebas y 1448 aserciones, incluidas esas 23. Se ejecutaron con Pest las suites QboEngineTest, InvoiceBatchSyncTest, QuickBooksOAuthTest, RandomInvoiceDryRunTest, QuickBooksInvoiceDebugTest, InstallationEquipmentIntegrationTest, InstallationInvoiceAssignmentTest, DistributionInvoicePrintTest y ProductionWorkflowTest. Pint y git diff --check pasaron. Esta selección no incluye las suites con fallos heredados. Quedan pendientes MySQL real, carga, comprobación del VPS y una compañía de pruebas autorizada.

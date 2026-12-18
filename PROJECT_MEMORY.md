@@ -2,7 +2,9 @@
 
 ### 2026-12-18 · QuickBooks Auto Sync
 
-Entrega C. Filament muestra el historial y el progreso de la cola quickbooks. Sincronizar, reconciliar y reintentar requieren Admin sin Customer. QBO_AUTO_SYNC está desactivado por defecto. La guía docs/quickbooks-auto-sync.md incluye configuración, recuperación, límites CDC y el servicio systemd propuesto. No se desplegó ni se activó la sincronización. La validación final del motor pasó 19 casos con 108 aserciones. En la regresión aislada anterior pasaron 456 y fallaron 88. Se reprodujeron en main los 62 fallos unitarios y el error de migración que impide preparar las 26 pruebas Feature. Pendientes MySQL, comprobación del VPS y sandbox autorizado.
+Ampliación del PR #9 en feature/quickbooks-auto-sync. Aplicar después de la migración inicial 2026_12_18_110000_add_qbo_monitoring.php antes de arrancar la cola. Agrega qbo_entries.operation y qbo_incidents para distinguir resultados operativos, errores contables y reintentos recuperados. El panel consulta la cola real, latidos del worker y scheduler, historial paginado y conflictos abiertos incluso tras un CDC vacío. La caducidad del bloqueo se verifica antes de confirmar. Se ensayaron dos procesos PHP con bloqueo compartido de base de datos y las tres entidades con nueve GET simulados tras cerrar la sesión. La ampliación pasó 23 pruebas del motor con 180 aserciones, incluidas en la regresión dirigida de 157 pruebas con 1448 aserciones. Pint y git diff --check aprobados. Las limitaciones de la suite completa anterior siguen documentadas. Sin fusión, despliegue ni activación real.
+
+Entrega C. Filament muestra el historial y el progreso de la cola quickbooks. Sincronizar, reconciliar y reintentar requieren Admin sin Customer. QBO_AUTO_SYNC está desactivado por defecto. La guía docs/quickbooks-auto-sync.md incluye configuración, recuperación, límites CDC y el servicio systemd propuesto. En la regresión aislada anterior pasaron 456 y fallaron 88. Se reprodujeron en main los 62 fallos unitarios y el error de migración que impide preparar las 26 pruebas Feature. Pendientes MySQL, comprobación del VPS y sandbox autorizado.
 
 Entrega A. Motor y planificación.
 

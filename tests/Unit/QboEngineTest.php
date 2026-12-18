@@ -7,9 +7,11 @@ use App\Models\Invoice;
 use App\Models\QuickbooksToken;
 use App\Models\User;
 use App\Services\QboEngine;
+use App\Services\QboMonitor;
 use App\Services\QboScheduler;
 use App\Services\QuickBooksSyncLock;
 use Filament\Facades\Filament;
+use Illuminate\Queue\Events\Looping;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -17,6 +19,7 @@ use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
+use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 require_once __DIR__.'/../Support/ProductionDatabase.php';
@@ -30,6 +33,7 @@ beforeEach(function () {
         (require database_path("migrations/$name.php"))->up();
     }
     config(['services.quickbooks.env' => 'sandbox', 'services.quickbooks.client_id' => 'fixture', 'services.quickbooks.client_secret' => 'fixture', 'qbo.realm' => '123', 'qbo.batch' => 2, 'cache.default' => 'array']);
+    (require database_path('migrations/2026_12_18_110000_add_qbo_monitoring.php'))->up();
     Cache::flush();
     $this->realQueue = Queue::getFacadeRoot();
     Queue::fake();
@@ -115,32 +119,125 @@ it('imports invoice dependencies and preserves operations through void and delet
     $link = ['customer_id' => $invoice->customer_id, 'equipment_id' => $equipment];
     DB::table('installations')->insert($link + ['inst_manager_user_id' => 1, 'worker_user_id' => 1]);
     DB::table('equipment_reviews')->insert($link + ['invoice_id' => $invoice->id, 'technician_id' => 1, 'visited_on' => '2026-12-01', 'equipment_label' => 'Test']);
-    $snapshot = fn () => collect(['work_orders', 'equipment', 'products', 'installations', 'equipment_reviews', 'asset', 'serial'])->mapWithKeys(fn ($table) => [$table => DB::table($table)->get()->toJson()])->all();
+    DB::table('wo_ass')->insert(['work_order_id' => $order->id, 'asset_id' => 31, 'quantity' => 1]);
+    $snapshot = fn () => collect(['work_orders', 'wo_ass', 'equipment', 'products', 'installations', 'equipment_reviews', 'asset', 'serial', 'history'])->mapWithKeys(fn ($table) => [$table => DB::table($table)->get()->toJson()])->all();
     $before = $snapshot();
     $this->seq->push(['Invoice' => ['PrivateNote' => 'Voided', 'TotalAmt' => 0, 'Balance' => 0] + $payload]);
     $items();
     $this->engine->step($this->engine->enqueue('Invoice', id: '500'));
     expect($invoice->fresh()->status)->toBe('void')->and($invoice->fresh()->operation_status)->toBe('sync_conflict');
+    $summary = app(QboMonitor::class)->snapshot();
+    $counts = $summary['cards']['Invoice']['counts'];
+    expect($counts['conflict'])->toBe(1)->and($counts['synced'])->toBe(1)
+        ->and($counts['failed'])->toBe(0)->and($summary['errors'])->toBe(0)
+        ->and($snapshot())->toBe($before);
+    qboAdmin();
+    Livewire::test(QuickBooksSync::class)->call('inspectRun', $summary['cards']['Invoice']['current']->id)
+        ->assertSee('Operational conflicts')->assertSee('The invoice conflicts with a linked operation.');
     $this->seq->push(['CDCResponse' => [['QueryResponse' => [['Invoice' => [['Id' => '500', 'status' => 'Deleted']]]]]]]);
     $run = $this->engine->enqueue('Invoice');
     $this->engine->step($run);
     $this->engine->step($run);
     expect($snapshot())->toBe($before)->and($invoice->fresh()->work_order_id)->toBe($order->id)->and($invoice->fresh()->sync_error)->toBe('deleted');
+    $this->seq->push(['CDCResponse' => [['QueryResponse' => [['Invoice' => []]]]]]);
+    $next = $this->engine->enqueue('Invoice');
+    $this->engine->step($next);
+    $this->engine->step($next);
+    $summary = app(QboMonitor::class)->snapshot();
+    expect($summary['cards']['Invoice']['counts']['identified'])->toBe(0)
+        ->and($summary['open']['sync_conflict'])->toBe(1);
 });
 
-it('queues admin controls without browser imports and denies non-admins', function () {
+function qboAdmin(): void
+{
     config(['permission.cache.store' => 'array']);
     app(PermissionRegistrar::class)->initializeCache();
     Role::create(['name' => 'Admin', 'guard_name' => 'web']);
     $user = User::findOrFail(1);
-    $this->actingAs($user);
+    test()->actingAs($user);
     $page = QuickBooksSync::class;
     expect($page::canAccess())->toBeFalse();
     $user->assignRole('Admin');
     Filament::setCurrentPanel(Filament::getPanel('admin'));
-    Livewire::test($page)->callAction('syncAll')->assertSee('3 active runs')->assertSee('pending');
+}
+
+it('queues admin controls without browser imports and denies non-admins', function () {
+    qboAdmin();
+    Livewire::test(QuickBooksSync::class)->callAction('syncAll')->assertSee('3 active runs')->assertSee('Queued');
     Queue::assertPushed(QboBatch::class, 3);
     Http::assertNothingSent();
+});
+
+it('finishes all scheduled entities using only GET after the administrator closes the browser', function () {
+    qboAdmin();
+    (require database_path('migrations/0001_01_01_000002_create_jobs_table.php'))->up();
+    Queue::swap($this->realQueue);
+    config(['queue.connections.database.connection' => 'sqlite', 'qbo.enabled' => true]);
+    $tick = app(QboScheduler::class);
+    $tick($this->engine);
+    $page = Livewire::test(QuickBooksSync::class)->callAction('syncAll')->callAction('reconcile')
+        ->assertSee('3 active runs')->assertSee('Queued')->assertDontSee('Completed');
+    unset($page);
+    auth()->logout();
+    Http::assertNothingSent();
+    $queue = Queue::connection('database');
+    expect($queue->size('quickbooks'))->toBe(3);
+    foreach (['Customer' => '10', 'Item' => '100', 'Invoice' => '500'] as $entity => $id) {
+        $this->seq->push(['QueryResponse' => [$entity => [['Id' => $id]]]]);
+    }
+    $this->seq->push(['Customer' => $this->customer])
+        ->push(['Item' => ['Id' => '100', 'Type' => 'Inventory', 'Name' => 'Model']])
+        ->push(['Invoice' => ['Id' => '500', 'CustomerRef' => ['value' => '10'], 'TotalAmt' => 10, 'Balance' => 10, 'TxnDate' => '2026-12-01',
+            'Line' => [['Id' => '1', 'DetailType' => 'SalesItemLineDetail', 'Amount' => 10, 'SalesItemLineDetail' => ['Qty' => 1, 'ItemRef' => ['value' => '100']]]]]])
+        ->push(['Item' => ['Id' => '100', 'Type' => 'Inventory', 'ParentRef' => ['value' => '900']]])
+        ->push(['Item' => ['Id' => '900', 'Type' => 'Category', 'Name' => 'Product']]);
+    for ($i = 0; $i < 6; $i++) {
+        $queue->pop('quickbooks')->fire();
+    }
+    expect(DB::table('qbo_runs')->where('automatic', true)->where('status', 'completed')->count())->toBe(3)
+        ->and(Invoice::count())->toBe(1)->and(Customer::count())->toBe(1)
+        ->and(DB::table('asset')->where('quickbooks_id', '100')->count())->toBe(1);
+    $this->travel(6)->minutes();
+    $tick($this->engine);
+    expect($queue->size('quickbooks'))->toBe(1);
+    $this->seq->push(['CDCResponse' => [['QueryResponse' => [['Invoice' => []]]]]]);
+    $queue->pop('quickbooks')->fire();
+    $queue->pop('quickbooks')->fire();
+    expect($queue->size('quickbooks'))->toBe(0);
+    Http::assertSentCount(9);
+    foreach (Http::recorded() as [$request]) {
+        expect($request->method())->toBe('GET')->and($request->url())->toStartWith('https://sandbox-quickbooks.api.intuit.com/v3/company/123/');
+    }
+});
+
+it('retains retry history after success and reports a real worker heartbeat', function () {
+    qboAdmin();
+    event(new Looping('database', 'quickbooks'));
+    expect(app(QboMonitor::class)->snapshot()['health'][2][1])->toBe('Active');
+    $this->seq->push([], 503)->push(['Customer' => $this->customer]);
+    $id = $this->engine->enqueue('Customer', id: '10');
+    $this->engine->step($id);
+    $page = Livewire::test(QuickBooksSync::class)->call('inspectRun', $id)
+        ->assertSee('Waiting to retry')->assertSee('Retry scheduled for')->assertDontSee('Completed');
+    $this->travel(3)->minutes();
+    $this->engine->step($id);
+    $page->call('$refresh')->assertSee('Completed')->assertSee('QuickBooks did not respond normally.')->assertDontSee('Waiting to retry');
+    $state = app(QboMonitor::class)->snapshot();
+    expect($state['errors'])->toBe(0)->and($state['health'][2][1])->toBe('Unverified')
+        ->and(DB::table('qbo_incidents')->where('run_id', $id)->count())->toBe(1);
+});
+
+it('releases an abandoned lease without letting its old owner commit', function () {
+    $id = $this->engine->enqueue('Customer', id: '10');
+    $this->seq->pushResponse(function () {
+        $this->travel(90)->seconds();
+
+        return Http::response(['Customer' => $this->customer]);
+    })->push(['Customer' => $this->customer]);
+    expect(fn () => $this->engine->step($id))->toThrow(RuntimeException::class);
+    expect(Customer::count())->toBe(0)->and(DB::table('qbo_entries')->value('result'))->toBe('pending');
+    app(QboEngine::class)->step($id);
+    expect(Customer::count())->toBe(1);
 });
 
 function qboChanges(array $rows): array
@@ -231,6 +328,50 @@ it('rejects company changes and concurrent locks', function () {
     $this->engine->step($run);
     expect(DB::table('qbo_runs')->find($run)->status)->toBe('failed');
     Http::assertNothingSent();
+});
+
+it('blocks a second PHP worker during a live read using a shared database lock', function () {
+    $file = tempnam(sys_get_temp_dir(), 'qbo');
+    try {
+        config(['database.connections.qbo_lock' => ['driver' => 'sqlite', 'database' => $file],
+            'cache.default' => 'database', 'cache.stores.database.connection' => 'qbo_lock',
+            'cache.stores.database.lock_connection' => 'qbo_lock', 'cache.prefix' => 'qbo_acceptance']);
+        DB::connection('qbo_lock')->statement('CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT, expiration INTEGER)');
+        DB::connection('qbo_lock')->statement('CREATE TABLE cache (key TEXT PRIMARY KEY, value TEXT, expiration INTEGER)');
+        Cache::put('quickbooks.valid.'.hash('sha256', 'fake'), true, 3600);
+        $run = $this->engine->enqueue('Customer', id: '10');
+        $script = <<<'PHP'
+require 'vendor/autoload.php';
+$app=require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+config(['database.default'=>'sqlite','database.connections.sqlite.database'=>':memory:',
+    'database.connections.sqlite.url'=>null,'database.connections.qbo_lock'=>['driver'=>'sqlite','database'=>$argv[1]],
+    'cache.default'=>'database','cache.stores.database.connection'=>'qbo_lock',
+    'cache.stores.database.lock_connection'=>'qbo_lock','cache.prefix'=>'qbo_acceptance']);
+try {
+    app(App\Services\QboEngine::class)->step((int)$argv[2]);
+    exit(2);
+} catch (RuntimeException $e) {
+    exit(str_contains($e->getMessage(),'Another QuickBooks synchronization') ? 0 : 3);
+}
+PHP;
+        $process = new Process([PHP_BINARY, '-r', $script, $file, (string) $run], base_path());
+        $this->seq->pushResponse(function () use ($process) {
+            $process->setTimeout(20)->run();
+
+            return Http::response(['Customer' => $this->customer]);
+        });
+        $this->engine->step($run);
+        expect($process->getExitCode())->toBe(0)->and(Customer::count())->toBe(1)
+            ->and(DB::table('qbo_entries')->where('run_id', $run)->value('attempts'))->toBe(1);
+        Http::assertSentCount(1);
+    } finally {
+        Cache::forgetDriver('database');
+        DB::purge('qbo_lock');
+        if (is_file($file)) {
+            unlink($file);
+        }
+    }
 });
 
 it('stops on forbidden OAuth and redacts failure details', function () {
