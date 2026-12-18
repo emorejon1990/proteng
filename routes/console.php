@@ -3,6 +3,10 @@
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
+use App\Services\QboScheduler;
+
+Schedule::call(fn () => app()->call([app(QboScheduler::class), '__invoke']))
+    ->name('quickbooks:tick')->everyMinute()->withoutOverlapping(3);
 use App\Console\Commands\MoveWorkOrdersAfterFiveDays;
 
 Artisan::command('inspire', function () {

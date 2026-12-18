@@ -77,6 +77,8 @@ class InvoiceRequirements
                     $membership = 'unknown';
                 }
                 $items[$ref] = ['id' => $ref, 'type' => $item['Type'] ?? null, 'membership' => $membership, 'categories' => $chain];
+            } catch (QboFailure $e) {
+                throw $e;
             } catch (\Throwable $e) {
                 // An unresolved reference/category is review, never an inferred exclusion.
                 if (isset($ref) && is_string($ref) && ctype_digit($ref)) {

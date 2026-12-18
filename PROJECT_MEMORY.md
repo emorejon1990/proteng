@@ -1,5 +1,11 @@
 # PROJECT_MEMORY
 
+### 2026-12-18 · QuickBooks A
+
+Entrega B. Descubrimiento paginado y lecturas individuales GET. Las entradas persisten sin tokens ni payloads. Los errores permanentes se conservan por versión mientras continúa CDC. El reintento manual vuelve a leer el intervalo pendiente. Un tope de 1000 exige reconciliación porque changedSince carece de límite superior. Las ausencias y eliminaciones quedan en revisión. Pruebas HTTP simuladas sobre SQLite verifican la protección de operaciones vinculadas y el reinicio tras cortes.
+
+Rama feature/quickbooks-auto-sync desde d25e1d3. El catálogo local no separa compañías. El motor exige QBO_SYNC_REALM, usa el bloqueo compartido y reutiliza importadores y filtros. La migración 2026_12_18_100000 agrega qbo_runs y qbo_entries. Solo una ejecución completa o CDC terminada confirma su hora inicial UTC. El método enqueue con ID permite lecturas individuales futuras sin avanzar el cursor global. Sin endpoints ni escrituras remotas.
+
 ## Fase 9.3 — Invoice y Packing Slip locales
 
 - Rama de trabajo `phase-9.3-invoice-packing-slip-pdf`, desde `main` en `eeac374`. Se implementaron los dos PDF US Letter con Blade y el Dompdf instalado, a partir de `Invoice 1466.pdf` y `Packing slip 1466.pdf` de QuickBooks Online. El Invoice coloca los cuatro bloques informativos en una fila. Ambos usan el logotipo extraído del original y recursos de imagen locales.

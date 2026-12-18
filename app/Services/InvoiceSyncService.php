@@ -13,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 
 class InvoiceSyncService
 {
-    public function __construct(private QuickBooksReadGateway $gateway, private CustomerSyncService $customers, private InvoiceRequirements $requirements) {}
+    public function __construct(private QuickBooksReadGateway $gateway, private CustomerSyncService $customers, private InvoiceRequirements $requirements, private ?AssetSyncService $missingAssets = null) {}
 
     public function create(Customer $customer, array $items): never
     {
@@ -208,6 +208,10 @@ class InvoiceSyncService
                 $itemType = is_string($item['Type'] ?? null) ? $item['Type'] : null;
                 if (($filters['items'][$itemId]['membership'] ?? null) === 'product' && in_array($itemType, ['Inventory', 'NonInventory'], true)) {
                     $matches = Asset::where('quickbooks_id', $itemId)->limit(2)->get();
+                    if ($matches->isEmpty() && $this->missingAssets && $this->gateway instanceof QboReader) {
+                        $this->missingAssets->import($item);
+                        $matches = Asset::where('quickbooks_id', $itemId)->limit(2)->get();
+                    }
                     $asset = $matches->count() === 1 ? $matches->first() : null;
                 }
             }
