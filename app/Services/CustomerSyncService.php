@@ -91,7 +91,7 @@ class CustomerSyncService
             $fields['phone'] = $data['PrimaryPhone']['FreeFormNumber'] ?? null;
         }
         if (array_key_exists('Active', $data)) {
-            $fields['active'] = filter_var($data['Active'], FILTER_VALIDATE_BOOLEAN);
+            $fields['active'] = (int) filter_var($data['Active'], FILTER_VALIDATE_BOOLEAN);
         }
 
         return Customer::updateOrCreate(['quickbooks_id' => (string) $data['Id']], $fields);

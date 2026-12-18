@@ -1,0 +1,19 @@
+[Unit]
+Description=PROTENG QuickBooks database queue
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/proteng
+ExecStart=/usr/bin/php artisan queue:work database --queue=quickbooks --sleep=3 --tries=6 --timeout=70 --max-time=3600
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=100
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

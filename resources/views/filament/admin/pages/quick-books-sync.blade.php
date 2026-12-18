@@ -1,4 +1,9 @@
 <x-filament-panels::page>
+    @if (\Illuminate\Support\Facades\Schema::hasTable('qbo_incidents'))
+        @include('filament.admin.pages.qbo-monitor')
+    @elseif (\Illuminate\Support\Facades\Schema::hasTable('qbo_runs'))
+        <x-filament::badge color="warning">QuickBooks monitoring upgrade pending</x-filament::badge>
+    @endif
     @if ($invoiceReport !== [])
         <section @if (($invoiceReport['status'] ?? null) === 'running') wire:poll.2s="continueInvoiceSync" @endif class="space-y-3 rounded-xl bg-white p-4 shadow-sm dark:bg-gray-900">
             <h2 class="font-semibold">Invoice synchronization</h2>

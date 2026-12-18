@@ -2,18 +2,15 @@
 
 namespace App\Filament\Admin\Pages;
 
-use App\Services\AssetSyncService;
-use App\Services\CustomerSyncService;
 use App\Services\InvoiceBatchSyncService;
 use App\Services\InvoiceSelectiveSyncService;
-use App\Services\InvoiceSyncService;
-use App\Services\QuickBooksSyncLock;
+use App\Services\QboEngine;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Checkbox;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Livewire\Attributes\Locked;
 
 class QuickBooksSync extends Page
@@ -25,6 +22,19 @@ class QuickBooksSync extends Page
     protected static ?string $navigationGroup = 'QuickBooks';
 
     protected static string $view = 'filament.admin.pages.quick-books-sync';
+
+    public int $historyPage = 1;
+
+    public int $detailPage = 1;
+
+    public ?int $selectedRun = null;
+
+    public function inspectRun(int $id): void
+    {
+        abort_unless(static::canAccess(), 403);
+        $this->selectedRun = $id;
+        $this->detailPage = 1;
+    }
 
     #[Locked]
     public array $selectiveReport = [];
@@ -59,7 +69,9 @@ class QuickBooksSync extends Page
     public function mount(): void
     {
         abort_unless(static::canAccess() && ! Auth::user()->hasRole('Customer'), 403);
-        $this->invoiceReport = app(InvoiceBatchSyncService::class)->current(Auth::user());
+        if (! Schema::hasTable('qbo_runs')) {
+            $this->invoiceReport = app(InvoiceBatchSyncService::class)->current(Auth::user());
+        }
     }
 
     public function continueInvoiceSync(): void
@@ -146,62 +158,48 @@ class QuickBooksSync extends Page
                 ->visible(fn () => Auth::user()?->hasRole('Admin') && ! Auth::user()->hasRole('Customer'))
                 ->url(route('quickbooks.invoice-debug')),
 
-            Action::make('syncCustomers')
-                ->label('Sync Customers')
-                ->action(function () {
-                    app(CustomerSyncService::class)->sync();
+            Action::make('syncCustomers')->label('Sync Customers')->action(fn () => $this->queueSync(['Customer'])),
+            Action::make('syncProducts')->label('Sync Products')->action(fn () => $this->queueSync(['Item'])),
+            Action::make('syncInvoices')->label('Sync Invoices')->action(function () {
+                abort_unless(static::canAccess(), 403);
+                if (Schema::hasTable('qbo_runs')) {
+                    $this->queueSync(['Invoice']);
 
-                    Notification::make()
-                        ->title('Customers synced successfully')
-                        ->success()
-                        ->send();
-                }),
-
-            Action::make('syncInvoices')
-                ->label('Sync Invoices')
-                ->action(function () {
-                    try {
-                        $this->invoiceReport = app(InvoiceBatchSyncService::class)->start(Auth::user());
-                    } catch (\Throwable $e) {
-                        Log::error('Invoice batch start unavailable', ['exception_type' => get_class($e)]);
-                        Notification::make()->title('Invoice sync unavailable')->body('Check the connection, migrations and active synchronization. Saved progress is preserved.')->danger()->send();
-                    }
-                }),
-
-            Action::make('syncProducts')
-                ->label('Sync Products')
-                ->action(function () {
-                    app(AssetSyncService::class)->sync();
-
-                    Notification::make()
-                        ->title('Products synced successfully')
-                        ->success()
-                        ->send();
-                }),
-
-            Action::make('syncAll')
-                ->label('Sync ALL')
-                ->action(function () {
-                    abort_unless(Auth::user()?->hasRole('Admin') && ! Auth::user()->hasRole('Customer'), 403);
-                    app(QuickBooksSyncLock::class)->run(function () {
-                        app(CustomerSyncService::class)->sync();
-                        try {
-                            $summary = app(InvoiceSyncService::class)->sync();
-                        } catch (\Throwable $e) {
-                            Log::error('Invoice sync action stopped', ['exception_type' => get_class($e)]);
-                            Notification::make()->title('Invoice sync failed')->body('Previous data was preserved. Review sync errors and the QuickBooks connection.')->danger()->send();
-
-                            return;
-                        }
-                        app(AssetSyncService::class)->sync();
-
-                        Notification::make()
-                            ->title($summary['failed'] || $summary['review'] ? 'Sync partially completed' : 'Customers + Invoices + Products synced successfully')
-                            ->body($summary['synced'].' invoices synchronized; '.$summary['excluded'].' excluded; '.$summary['review'].' require review; '.$summary['failed'].' failed.')
-                            ->status($summary['failed'] || $summary['review'] ? 'warning' : 'success')
-                            ->send();
-                    });
-                }),
+                    return;
+                }
+                // Existing installs can finish browser batches until migrated.
+                try {
+                    $this->invoiceReport = app(InvoiceBatchSyncService::class)->start(Auth::user());
+                } catch (\Throwable) {
+                    Notification::make()->title('Invoice sync unavailable')->danger()->send();
+                }
+            }),
+            Action::make('syncAll')->label('Sync now')->action(fn () => $this->queueSync()),
+            Action::make('reconcile')->requiresConfirmation()->action(fn () => $this->queueSync(full: true)),
+            Action::make('retryFailed')->label('Retry failed records')->action(fn () => $this->queueSync(retry: true)),
         ];
+    }
+
+    private function queueSync(array $entities = ['Customer', 'Item', 'Invoice'], bool $full = false, bool $retry = false): void
+    {
+        abort_unless(static::canAccess(), 403);
+        $queued = 0;
+        if (! Schema::hasTable('qbo_incidents')) {
+            Notification::make()->title('Finish the QuickBooks database upgrade before starting a new run.')->warning()->send();
+
+            return;
+        }
+        try {
+            foreach ($entities as $entity) {
+                $engine = app(QboEngine::class);
+                $run = $retry ? $engine->retry($entity) : $engine->enqueue($entity, $full);
+                if ($run) {
+                    $queued++;
+                }
+            }
+            Notification::make()->title($queued ? "$queued QuickBooks runs queued" : 'Already in progress or nothing to retry')->info()->send();
+        } catch (\Throwable) {
+            Notification::make()->title("Queued $queued runs. Check company, connection and migrations.")->danger()->send();
+        }
     }
 }
