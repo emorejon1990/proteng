@@ -1,6 +1,10 @@
 # PROJECT_MEMORY
 
-### 2026-12-18 · QuickBooks A
+### 2026-12-18 · QuickBooks Auto Sync
+
+Entrega C. Filament muestra el historial y el progreso de la cola quickbooks. Sincronizar, reconciliar y reintentar requieren Admin sin Customer. QBO_AUTO_SYNC está desactivado por defecto. La guía docs/quickbooks-auto-sync.md incluye configuración, recuperación, límites CDC y el servicio systemd propuesto. No se desplegó ni se activó la sincronización. La validación final del motor pasó 19 casos con 108 aserciones. En la regresión aislada anterior pasaron 456 y fallaron 88. Se reprodujeron en main los 62 fallos unitarios y el error de migración que impide preparar las 26 pruebas Feature. Pendientes MySQL, comprobación del VPS y sandbox autorizado.
+
+Entrega A. Motor y planificación.
 
 Entrega B. Descubrimiento paginado y lecturas individuales GET. Las entradas persisten sin tokens ni payloads. Los errores permanentes se conservan por versión mientras continúa CDC. El reintento manual vuelve a leer el intervalo pendiente. Un tope de 1000 exige reconciliación porque changedSince carece de límite superior. Las ausencias y eliminaciones quedan en revisión. Pruebas HTTP simuladas sobre SQLite verifican la protección de operaciones vinculadas y el reinicio tras cortes.
 

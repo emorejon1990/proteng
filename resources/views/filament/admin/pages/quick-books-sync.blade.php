@@ -1,4 +1,7 @@
 <x-filament-panels::page>
+    @if (\Illuminate\Support\Facades\Schema::hasTable('qbo_runs'))
+        @include('filament.admin.pages.qbo-monitor')
+    @endif
     @if ($invoiceReport !== [])
         <section @if (($invoiceReport['status'] ?? null) === 'running') wire:poll.2s="continueInvoiceSync" @endif class="space-y-3 rounded-xl bg-white p-4 shadow-sm dark:bg-gray-900">
             <h2 class="font-semibold">Invoice synchronization</h2>
