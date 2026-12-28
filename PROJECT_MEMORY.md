@@ -224,3 +224,16 @@ php artisan optimize
 Si falla DDL o una validación, mantener mantenimiento, registrar el punto exacto y comprobar esquema, catálogo y registro migrations. Recuperar por corrección hacia adelante o restaurar el respaldo verificado y el código compatible si no hubo nuevas escrituras. Si ya hubo visitas o movimientos, reconciliar los cambios y fotos antes de restaurar. No utilizar migrate:rollback en estas migraciones.
 
 Validación final de las correcciones: 167 pruebas aprobadas y 1649 aserciones en SQLite aislado. Incluye dos procesos compitiendo por reemplazar el mismo serial, mantenimiento de fijaciones, rechazo de sustitución sin confirmación o motivo, recepción manual, historial de Installation, Equipment y seriales, Invoice opcional y regresiones de Installation, Distribution, Refill y QuickBooks simulado. No hubo ejecución en MySQL/InnoDB aislado porque no hay una conexión configurada. Quedan pendientes ese ensayo y la validación de restauración antes de producción.
+
+
+### Fase futura pendiente — QuickBooks Webhooks (Propuesta 3)
+
+**Estado:** PENDIENTE, no iniciar hasta que el propietario lo solicite y la sincronización incremental CDC de Propuesta 2 esté estabilizada en producción.
+
+**Objetivo:** Recibir webhooks autenticados de QuickBooks Online para detectar cambios en Customer, Item y Invoice casi en tiempo real y encolar la sincronización del registro correspondiente.
+
+**Arquitectura prevista:** webhook verificado → evento persistido/deduplicado → Laravel Queue → motor compartido QboEngine (lecturas GET) → importación idempotente, auditoría y validaciones existentes. Reutilizar control de realm_id, bloqueos, reintentos y protección de Work Orders, Installations, Equipment Reviews, seriales e inventario. No escribir en QuickBooks.
+
+**Respaldo obligatorio:** mantener CDC periódico y reconciliación completa para recuperar notificaciones perdidas, retrasadas o duplicadas. Incorporar seguridad del endpoint HTTPS, autenticidad de la firma, tratamiento de reentregas, control de tasa y observabilidad. Validar las especificaciones actuales de Intuit antes del desarrollo.
+
+**Precondiciones para retomar:** cerrar pendientes operativos de Propuesta 2, comprobar respaldo externo y monitorización, revisar PR #9 e integridad del código desplegado. La futura propuesta 3 es una mejora sobre el motor existente, no una reescritura.
