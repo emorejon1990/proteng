@@ -69,7 +69,9 @@ class QboEngine
             return $now;
         }
 
-        return min(CarbonImmutable::parse($previous->started)->addMinutes($minutes),
+        // Cron checks once per minute. Worker startup seconds must not skip a tick.
+        // Keep the precise start time for the CDC checkpoint and overlap.
+        return min(CarbonImmutable::parse($previous->started)->startOfMinute()->addMinutes($minutes),
             CarbonImmutable::parse($baseline->started)->addDays($days));
     }
 
