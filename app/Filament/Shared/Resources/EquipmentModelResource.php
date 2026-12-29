@@ -24,7 +24,7 @@ class EquipmentModelResource extends Resource
 
     protected static ?string $navigationGroup = 'Settings';
 
-    protected static ?int $navigationSort = 12;
+    protected static ?int $navigationSort = 7;
 
     public static function form(Form $form): Form
     {
