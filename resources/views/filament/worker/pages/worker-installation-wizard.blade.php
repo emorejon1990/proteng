@@ -1,4 +1,17 @@
 <x-filament-panels::page>
+    @php
+        $assignments = $this->assignedInstallations();
+    @endphp
+    @if ($assignments->count() > 1)
+        <nav class="flex flex-wrap gap-3">
+            @foreach ($assignments as $assignment)
+                <x-filament::link :href="$this::getUrl(['installation' => $assignment->id])">
+                    Installation #{{ $assignment->id }}
+                </x-filament::link>
+            @endforeach
+        </nav>
+    @endif
+    @error('currentStepNotes') <p role="alert">{{ $message }}</p> @enderror
     @if (! $installation)
         <div class="rounded-lg border bg-white p-4">
             <p class="text-sm text-gray-700">You have no assigned installations.</p>

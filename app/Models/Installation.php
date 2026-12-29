@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -60,6 +62,21 @@ class Installation extends Model
         return $this->belongsTo(User::class, 'inst_manager_user_id');
     }
 
+    public const WORKER_ROLES = ['Worker', 'Manager', 'Inst_Manager'];
+
+    public function workers(): BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'installation_worker');
+    }
+
+    public function hasWorker(User $user, bool $lock = false): bool
+    {
+        $query = $this->workers()->whereKey($user->id)->installationWorkers();
+
+        return (bool) ($lock ? $query->lockForUpdate()->first() : $query->exists());
+    }
+
+    /** Legacy primary contact only. */
     public function worker(): BelongsTo
     {
         return $this->belongsTo(User::class, 'worker_user_id');

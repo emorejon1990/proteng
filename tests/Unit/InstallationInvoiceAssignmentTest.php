@@ -190,7 +190,7 @@ it('keeps Distribution classification independent and does not create Installati
 it('creates through the existing Installations form without duplicating steps', function () {
     Filament\Facades\Filament::setCurrentPanel(Filament\Facades\Filament::getPanel('admin'));
     Livewire\Livewire::test(CreateInstallation::class)
-        ->fillForm($this->data)->call('create')->assertHasNoFormErrors();
+        ->fillForm(['worker_ids' => [$this->data['worker_user_id']]] + $this->data)->call('create')->assertHasNoFormErrors();
     $installation = Installation::sole();
     expect(WorkOrder::count())->toBe(1)->and($installation->workOrder->name)->toStartWith('WI')
         ->and($installation->steps()->count())->toBe(1)->and($installation->assignment()->count())->toBe(1)

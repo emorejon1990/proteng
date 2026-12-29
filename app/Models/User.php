@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Filament\Panel;
 use Filament\Facades\Filament;
@@ -113,9 +115,15 @@ class User extends Authenticatable implements FilamentUser
         return $this->hasMany(Installation::class, 'inst_manager_user_id');
     }
 
-    public function workerInstallations(): HasMany
+    public function scopeInstallationWorkers(\Illuminate\Database\Eloquent\Builder $query): void
     {
-        return $this->hasMany(Installation::class, 'worker_user_id');
+        $query->whereHas('roles', fn ($roles) => $roles->where('guard_name', 'web')
+            ->whereIn('name', Installation::WORKER_ROLES));
+    }
+
+    public function workerInstallations(): BelongsToMany
+    {
+        return $this->belongsToMany(Installation::class, 'installation_worker');
     }
 
     public function hasRol(array|string $roles): bool

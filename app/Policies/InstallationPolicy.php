@@ -19,7 +19,7 @@ class InstallationPolicy
         }
 
         if ($user->hasRol(['Worker'])) {
-            return (int) $installation->worker_user_id === (int) $user->id;
+            return $installation->hasWorker($user);
         }
 
         return false;

@@ -23,6 +23,7 @@ class WorkerInstallationWizard extends Page
     #[Locked]
     public ?Installation $installation = null;
     public string $installationSerial = '';
+    #[Locked]
     public array $steps = [];
     public int $currentStepIndex = 0;
     public bool $currentStepDone = false;
@@ -31,7 +32,23 @@ class WorkerInstallationWizard extends Page
 
     public static function canAccess(): bool
     {
-        return Auth::user()?->hasRol(['Worker']) ?? false;
+        $user = Auth::user();
+
+        return $user && ($user->hasRole('Worker') || ($user->hasAnyRole(Installation::WORKER_ROLES)
+            && $user->workerInstallations()->whereIn('status', ['draft', 'scheduled', 'in_progress'])->exists()));
+    }
+
+    public function hydrate(): void
+    {
+        if ($this->installation) {
+            abort_unless($this->installation->hasWorker(Auth::user()), 403);
+        }
+    }
+
+    public function assignedInstallations()
+    {
+        return Auth::user()->workerInstallations()->whereIn('status', ['draft', 'scheduled', 'in_progress'])
+            ->latest('installations.id')->get();
     }
 
     public function mount(): void
@@ -40,7 +57,8 @@ class WorkerInstallationWizard extends Page
 
         $this->installation = Installation::query()
             ->with(['customer', 'equipment', 'steps'])
-            ->where('worker_user_id', Auth::id())
+            ->whereHas('workers', fn ($query) => $query->whereKey(Auth::id()))
+            ->when(request()->filled('installation'), fn ($query) => $query->whereKey(request()->integer('installation')))
             ->whereIn('status', ['draft', 'scheduled', 'in_progress'])
             ->latest('id')
             ->first();
@@ -49,7 +67,7 @@ class WorkerInstallationWizard extends Page
             return;
         }
 
-        app(InstallationProgressService::class)->startIfNeeded($this->installation);
+        app(InstallationProgressService::class)->startIfNeeded($this->installation, asWorker: true);
         $this->installation->refresh()->load(['customer', 'equipment', 'steps']);
 
         $this->steps = $this->installation->steps->sortBy('sort_order')->values()->toArray();
@@ -71,7 +89,7 @@ class WorkerInstallationWizard extends Page
     {
         abort_unless($this->installation, 404);
         $this->resetValidation('installationSerial');
-        $record = app(InstallationProductService::class)->register($this->installation, $this->installationSerial, Auth::user());
+        $record = app(InstallationProductService::class)->register($this->installation, $this->installationSerial, Auth::user(), asWorker: true);
         $this->installationSerial = '';
         $this->installation->refresh();
 
@@ -122,7 +140,8 @@ class WorkerInstallationWizard extends Page
         app(InstallationProgressService::class)->markStep(
             $stepModel,
             $this->currentStepDone,
-            $this->currentStepNotes
+            $this->currentStepNotes,
+            $step
         );
 
         $this->reloadStepsKeepingIndex();
@@ -136,7 +155,7 @@ class WorkerInstallationWizard extends Page
 
         $this->saveCurrentStep();
 
-        $completed = app(InstallationProgressService::class)->completeIfAllDone($this->installation->refresh());
+        $completed = app(InstallationProgressService::class)->completeIfAllDone($this->installation->refresh(), asWorker: true);
 
         if (! $completed) {
             Notification::make()

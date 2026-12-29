@@ -45,6 +45,7 @@ class CustomerPanelProvider extends PanelProvider
             ->discoverPages(in: app_path('Filament/Customer/Pages'), for: 'App\\Filament\\Customer\\Pages')
             ->pages([
                 Pages\Dashboard::class,
+                \App\Filament\Worker\Pages\WorkerInstallationWizard::class,
             ])
             ->discoverWidgets(in: app_path('Filament/Customer/Widgets'), for: 'App\\Filament\\Customer\\Widgets')
             ->widgets([

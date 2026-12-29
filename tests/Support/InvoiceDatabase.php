@@ -13,6 +13,7 @@ function invoiceIntegrationMigrations(): array
         '2026_01_14_090000_add_quickbooks_id_to_asset_table.php',
         '2026_01_15_010000_add_customer_quickbooks_id_to_work_orders_table.php',
         '2026_03_04_100000_create_installations_module_tables.php',
+        '2026_12_29_120000_create_installation_worker_table.php',
         '2026_10_13_140000_add_invoice_integration.php',
     ];
 }

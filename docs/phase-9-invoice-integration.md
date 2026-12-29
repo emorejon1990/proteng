@@ -162,7 +162,7 @@ Errores de validación/SQL/auditoría hacen rollback completo. Una segunda petic
 tras el lock observa la operación ya creada y se rechaza.
 
 Installation exige equipo seleccionado con pasos configurados, usuario con rol
-Inst_Manager y usuario Worker. No selecciona equipos/usuarios por defecto, no
+Inst_Manager y uno o m?s participantes con rol Worker, Manager o Inst_Manager (ver [Installations](installations.md)). No selecciona equipos/usuarios por defecto, no
 inventa templates y no completa pasos. WorkOrder permanece New e Installation
 draft. Su ejecución usa el wizard y flujo Installation existentes; no se envía
 a las transiciones production/distribution de Phase 8. El tipo Installation

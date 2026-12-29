@@ -1,5 +1,19 @@
 # PROJECT_MEMORY
 
+### 2026-12-29 · Varios trabajadores por Installation, solo local
+
+Installation::workers y User::workerInstallations usan installation_worker. La migración aditiva 2026_12_29_120000 copia la asignación anterior para todos los estados. worker_user_id conserva el principal mientras siga en el equipo. InstallationService valida Worker, Manager e Inst_Manager, guarda el equipo en transacción y rechaza ediciones obsoletas. La clasificación desde facturas admite equipos. Installation Manager sigue siendo individual.
+
+My Installation funciona desde Worker, Manager y Customer para los participantes autorizados, sin cambios de roles ni de acceso global. El asistente comprueba la pertenencia al guardar, comparte pasos y seriales y protege la finalización. Las reasignaciones conservan la orden y las fechas históricas. Ver docs/installations.md para migración, comprobación y reversión.
+
+Validación local en SQLite con datos simulados. Pasaron 183 casos distintos sin fallos finales, incluidas regresiones de Equipment Reviews, Distribution, producción y Products History. Pendientes MySQL/InnoDB con solicitudes simultáneas y revisión en navegador. Sin migraciones en la base habitual, publicación ni despliegue.
+
+### 2026-12-29 · Products History, solo local
+
+View muestra todos los eventos del mismo products_id, ordenados por date ASC e id ASC, con número de serie, texto completo escapado, desplazamiento y aviso para descripciones vacías. Admin y Manager pueden consultar. Solo Admin puede editar la descripción y eliminar uno o varios registros. Se retiró Create del encabezado. HistoryResource y HistoryPolicy deniegan el alta manual a todos los roles. No hay ruta de creación y el acceso directo a CreateHistory por Livewire devuelve 403. Sin cambios en modelos, relaciones ni generación automática de eventos.
+
+Validación con SQLite en memoria y datos simulados. Pasaron 11 pruebas específicas y 158 de regresión en producción, instalaciones, distribución e inventario. Pint y git diff --check correctos. Detalles en docs/products-history.md. Sin revisión visual en navegador, commits, acceso a producción ni despliegue para esta tarea.
+
 ### 2026-12-28 · PR #9 en producción
 
 Estado final verificado a las 19:40:15 UTC. Desplegado 0aa8b8f0085331ccbbf5305a939dde7665b9b9d1 por avance rápido, sin fusionar main. Tras reiniciar solo el worker, Invoice #8 comenzó a las 19:40:04 desde el checkpoint 19:35:05 y terminó a las 19:40:07. Quedaron confirmados Customer 19:29:04, Item 19:33:03 e Invoice 19:40:04. Automatización habilitada, cron y worker activos, cola vacía, cero jobs fallidos e incidentes, final.check idéntico a before.check. Sigue pendiente observar el ciclo semanal y revisar las tres facturas y el Asset indicados abajo.

@@ -12,10 +12,13 @@ use Illuminate\Validation\ValidationException;
 
 class InstallationProgressService
 {
-    public function startIfNeeded(Installation $installation): void
+    public function startIfNeeded(Installation $installation, bool $asWorker = false): void
     {
-        DB::transaction(function () use ($installation) {
+        DB::transaction(function () use ($installation, $asWorker) {
             [$locked, $order] = $this->lockRecords($installation);
+            if ($asWorker) {
+                abort_unless($locked->hasWorker(auth()->user(), true), 403);
+            }
             if (! in_array($locked->status, ['draft', 'scheduled', 'in_progress'], true)) {
                 return;
             }
@@ -33,20 +36,41 @@ class InstallationProgressService
         }, 3);
     }
 
-    public function markStep(InstallationStep $step, bool $isDone, ?string $notes = null): void
+    public function markStep(InstallationStep $step, bool $isDone, ?string $notes = null, ?array $snapshot = null): void
     {
-        $step->update([
-            'is_done' => $isDone,
-            'done_at' => $isDone ? Carbon::now() : null,
-            'notes' => $notes,
-        ]);
+        DB::transaction(function () use ($step, $isDone, $notes, $snapshot) {
+            [$installation] = $this->lockRecords($step->installation);
+            $actor = auth()->user();
+            abort_unless($actor && (($snapshot === null && $actor->can('update', $installation))
+                || $installation->hasWorker($actor, true)), 403);
+            $current = $installation->steps()->whereKey($step->id)->lockForUpdate()->firstOrFail();
+            if ($current->is_done === $isDone && $current->notes === $notes) {
+                return;
+            }
+            $expected = $snapshot ?? $step->toArray();
+            if ($installation->status !== 'in_progress' || $current->is_done !== $expected['is_done']
+                || $current->notes !== $expected['notes']) {
+                throw ValidationException::withMessages(['currentStepNotes' => 'Progress changed. Reload before saving.']);
+            }
+            $current->update([
+                'is_done' => $isDone,
+                'done_at' => $isDone ? ($current->done_at ?? Carbon::now()) : null,
+                'notes' => $notes,
+            ]);
+        }, 3);
     }
 
-    public function completeIfAllDone(Installation $installation): bool
+    public function completeIfAllDone(Installation $installation, bool $asWorker = false): bool
     {
-        return DB::transaction(function () use ($installation) {
+        return DB::transaction(function () use ($installation, $asWorker) {
             [$locked, $order] = $this->lockRecords($installation);
-            if ($locked->steps()->where('is_done', false)->exists()) {
+            if ($asWorker) {
+                abort_unless($locked->hasWorker(auth()->user(), true), 403);
+            }
+            if ($locked->status === 'canceled' || ($asWorker && ! in_array($locked->status, ['in_progress', 'completed'], true))) {
+                return false;
+            }
+            if ($locked->steps()->where('is_done', false)->lockForUpdate()->first()) {
                 return false;
             }
             if ($order) {

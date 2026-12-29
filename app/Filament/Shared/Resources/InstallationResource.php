@@ -101,10 +101,20 @@ class InstallationResource extends Resource
                         ->preload()
                         ->required(),
 
-                    Select::make('worker_user_id')
-                        ->label('Worker')
-                        ->options(fn () => User::query()
-                            ->whereHas('roles', fn ($q) => $q->whereIn('name', ['Worker', 'Manager', 'Inst_Manager']))
+                    Select::make('worker_ids')
+                        ->label('Workers')
+                        ->multiple()
+                        ->minItems(1)
+                        ->afterStateHydrated(function (Select $component, ?Installation $record) {
+                            if ($record) {
+                                $component->state($record->workers->modelKeys());
+                            }
+                        })
+                        ->getOptionLabelsUsing(fn (array $values, ?Installation $record) => User::whereKey($values)
+                            ->where(fn ($query) => $query->installationWorkers()
+                                ->orWhereIn('id', $record?->workers->modelKeys() ?? []))
+                            ->pluck('name', 'id')->all())
+                        ->options(fn () => User::installationWorkers()
                             ->orderBy('name')
                             ->pluck('name', 'id'))
                         ->searchable()
@@ -139,6 +149,7 @@ class InstallationResource extends Resource
                 ->schema([
                     Repeater::make('steps')
                         ->relationship()
+                        ->mutateRelationshipDataBeforeSaveUsing(fn (array $data) => array_intersect_key($data, array_flip(['is_done', 'notes'])))
                         ->columns(2)
                         ->collapsible()
                         ->reorderable(false)
@@ -199,13 +210,14 @@ class InstallationResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->modifyQueryUsing(fn ($query) => $query->with('workers'))
             ->columns([
                 // Tables\Columns\TextColumn::make('id')->sortable(),
                 Tables\Columns\TextColumn::make('customer.display_name')->label('Customer')->searchable(),
                 Tables\Columns\TextColumn::make('equipment.model')->label('Equipment')->searchable(),
                 Tables\Columns\TextColumn::make('status')->badge(),
                 Tables\Columns\TextColumn::make('instManager.name')->label('Inst. Manager'),
-                Tables\Columns\TextColumn::make('worker.name')->label('Worker'),
+                Tables\Columns\TextColumn::make('workers.name')->label('Workers')->listWithLineBreaks(),
                 // Tables\Columns\TextColumn::make('created_at')->dateTime('m/d/Y H:i')->sortable(),
                 Tables\Columns\TextColumn::make('performed_at')->dateTime('m/d/Y H:i')->sortable(),
             ])

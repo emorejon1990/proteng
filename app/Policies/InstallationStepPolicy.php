@@ -14,7 +14,7 @@ class InstallationStepPolicy
         }
 
         return $user->hasRol(['Worker'])
-            && (int) $step->installation->worker_user_id === (int) $user->id;
+            && $step->installation->hasWorker($user);
     }
 
     public function update(User $user, InstallationStep $step): bool

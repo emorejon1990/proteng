@@ -88,7 +88,7 @@ class InvoiceResource extends Resource
                         ->visible(fn (Get $get) => $get('operation_type') === 'installation')->required(fn (Get $get) => $get('operation_type') === 'installation'),
                     Forms\Components\Select::make('inst_manager_user_id')->label('Installation Manager')->options(fn () => User::role('Inst_Manager')->pluck('name', 'id'))->searchable()
                         ->visible(fn (Get $get) => $get('operation_type') === 'installation')->required(fn (Get $get) => $get('operation_type') === 'installation'),
-                    Forms\Components\Select::make('worker_user_id')->options(fn () => User::role('Worker')->pluck('name', 'id'))->searchable()
+                    Forms\Components\Select::make('worker_ids')->label('Workers')->multiple()->minItems(1)->options(fn () => User::installationWorkers()->pluck('name', 'id'))->searchable()
                         ->visible(fn (Get $get) => $get('operation_type') === 'installation')->required(fn (Get $get) => $get('operation_type') === 'installation'),
                 ])->action(fn (Invoice $record, array $data) => app(InvoiceClassificationService::class)->classify($record->id, $data['operation_type'], auth()->user(), $data)),
             Tables\Actions\Action::make('workOrder')->label(fn (Invoice $record) => ucfirst($record->operation_type ?? '').' Created / View Work Order')

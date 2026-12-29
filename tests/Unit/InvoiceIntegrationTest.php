@@ -176,8 +176,15 @@ it('creates a linked Installation with one assignment and uncompleted template s
     $manager->assignRole('Inst_Manager');
     $worker = User::create(['name' => 'Worker', 'email' => 'worker@example.test', 'password' => 'test']);
     $worker->assignRole('Worker');
-    $invoice = importInvoice();
-    $order = classifyInvoice($invoice, 'installation', ['equipment_id' => $equipment, 'inst_manager_user_id' => $manager->id, 'worker_user_id' => $worker->id]);
+    $gateway = Mockery::mock(QuickBooksReadGateway::class);
+    $gateway->shouldReceive('realm')->andReturn('realm-one');
+    $gateway->shouldReceive('find')->with('Item', '100')->andReturn(['Id' => '100', 'Type' => 'Inventory', 'ParentRef' => '222']);
+    $gateway->shouldReceive('find')->with('Item', '222')->andReturn(['Id' => '222', 'Type' => 'Category', 'Name' => 'Product']);
+    $gateway->shouldReceive('find')->with('Item', '200')->andReturn(['Id' => '200', 'Type' => 'Service']);
+    $this->instance(QuickBooksReadGateway::class, $gateway);
+    $invoice = importInvoice(['DocNumber' => '1600']);
+    $order = classifyInvoice($invoice, 'installation', ['equipment_id' => $equipment, 'inst_manager_user_id' => $manager->id, 'worker_ids' => [$worker->id, $manager->id]]);
+    expect($order->installation->workers->modelKeys())->toEqualCanonicalizing([$worker->id, $manager->id]);
     expect($order->type->name)->toBe('Installation')->and($order->status_id)->toBe(11)->and($order->installation->status)->toBe('draft')
         ->and($order->installation->steps()->count())->toBe(1)->and($order->installation->steps->first()->is_done)->toBeFalse()
         ->and($order->installation->assignment()->count())->toBe(1)->and($order->installation->invoice->id)->toBe($invoice->id)
@@ -186,7 +193,8 @@ it('creates a linked Installation with one assignment and uncompleted template s
     $steps = $order->installation->steps()->get()->map->getRawOriginal()->all();
     $assignment = $order->installation->assignment()->get()->map->getRawOriginal()->all();
     $snapshot = $invoice->fresh()->operation_snapshot;
-    $updated = importInvoice(['Balance' => '0']);
+    $updated = importInvoice(['DocNumber' => '1600', 'Balance' => '0']);
+    expect($order->installation->fresh()->workers->modelKeys())->toEqualCanonicalizing([$worker->id, $manager->id]);
     expect($updated->operation_status)->toBe('created')->and($updated->operation_snapshot)->toBe($snapshot)
         ->and($order->installation->fresh()->getRawOriginal())->toBe($installation)
         ->and($order->installation->steps()->get()->map->getRawOriginal()->all())->toBe($steps)

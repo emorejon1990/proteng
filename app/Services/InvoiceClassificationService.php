@@ -55,11 +55,8 @@ class InvoiceClassificationService
                 } catch (ValidationException $exception) {
                     $this->fail($exception->getMessage());
                 }
-                foreach (['inst_manager_user_id' => 'Inst_Manager', 'worker_user_id' => 'Worker'] as $field => $role) {
-                    $user = User::find($configuration[$field] ?? null);
-                    if (! $user?->hasRole($role)) {
-                        $this->fail('Select an authorized '.$role.'.');
-                    }
+                if (! User::find($configuration['inst_manager_user_id'] ?? null)?->hasRole('Inst_Manager')) {
+                    $this->fail('Select an authorized Inst_Manager.');
                 }
             }
             $typeId = $this->catalog->id($type.'_type');
@@ -81,7 +78,7 @@ class InvoiceClassificationService
                     'work_order_id' => $order->id, 'equipment_id' => $equipment->id,
                     'customer_id' => $invoice->customer_id, 'customer_quickbooks_id' => $invoice->customer->quickbooks_id,
                     'inst_manager_user_id' => $configuration['inst_manager_user_id'],
-                    'worker_user_id' => $configuration['worker_user_id'], 'status' => 'draft',
+                    'worker_ids' => $configuration['worker_ids'] ?? [$configuration['worker_user_id'] ?? null], 'status' => 'draft',
                 ]);
             }
             $descriptions = $invoice->lines->filter(fn ($line) => $line->isPhysical())

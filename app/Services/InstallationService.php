@@ -7,6 +7,7 @@ use App\Models\Customer;
 use App\Models\Equipment;
 use App\Models\Installation;
 use App\Models\InvoiceEvent;
+use App\Models\User;
 use App\Models\WorkOrder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -21,11 +22,15 @@ class InstallationService
             if (array_key_exists('customer_id', $equipment->getAttributes())) {
                 $data['customer_quickbooks_id'] = $equipment->owner->quickbooks_id;
             }
+            $ids = $this->workerIds($data);
+            unset($data['worker_ids']);
+            $data['worker_user_id'] = $ids[0];
             $installation = Installation::create([
                 ...$data,
                 'customer_quickbooks_id' => $data['customer_quickbooks_id']
                     ?? optional(Customer::find($data['customer_id']))->quickbooks_id,
             ]);
+            $installation->workers()->sync($ids);
             $this->ensureWorkOrder($installation);
             $this->syncAssignment($installation);
             if ($cloneSteps) {
@@ -33,6 +38,47 @@ class InstallationService
             }
 
             return $installation->refresh();
+        });
+    }
+
+    private function workerIds(array $data): array
+    {
+        $ids = array_key_exists('worker_ids', $data) ? $data['worker_ids'] : [$data['worker_user_id'] ?? null];
+        $error = ValidationException::withMessages(['data.worker_ids' => 'Select one or more distinct authorized workers.']);
+        if (! is_array($ids) || ! $ids || ! array_is_list($ids)) {
+            throw $error;
+        }
+        foreach ($ids as $id) {
+            if ((! is_int($id) && ! is_string($id)) || ! filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+                throw $error;
+            }
+        }
+        $ids = array_map('intval', $ids);
+        if (User::installationWorkers()->whereKey($ids)->orderBy('id')->lockForUpdate()->get()->count() !== count($ids)) {
+            throw $error;
+        }
+
+        return $ids;
+    }
+
+    public function updateTeam(Installation $record, array $ids, array $expected): Installation
+    {
+        return DB::transaction(function () use ($record, $ids, $expected) {
+            $locked = Installation::whereKey($record->id)->lockForUpdate()->firstOrFail();
+            $current = $locked->workers()->orderBy('users.id')->lockForUpdate()->pluck('users.id')->all();
+            sort($expected);
+            if ($current !== $expected) {
+                throw ValidationException::withMessages(['data.worker_ids' => 'The team changed. Reload before saving.']);
+            }
+            $ids = $this->workerIds(['worker_ids' => $ids]);
+            if (! in_array((int) $locked->worker_user_id, $ids, true)) {
+                $locked->update(['worker_user_id' => $ids[0]]);
+            }
+            // Use the locked set, not a second non-locking read under MySQL REPEATABLE READ.
+            $locked->workers()->detach(array_diff($current, $ids));
+            $locked->workers()->attach(array_diff($ids, $current));
+
+            return $locked;
         });
     }
 

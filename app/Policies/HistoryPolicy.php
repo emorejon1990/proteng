@@ -12,7 +12,7 @@ class HistoryPolicy
      */
     public function viewAny(User $user): bool
     {
-        return $user->hasRole(['Admin','Manager']);
+        return $user->hasRole(['Admin', 'Manager']);
     }
 
     /**
@@ -20,7 +20,7 @@ class HistoryPolicy
      */
     public function view(User $user, History $history): bool
     {
-        return true;
+        return $this->viewAny($user);
     }
 
     /**
@@ -28,7 +28,7 @@ class HistoryPolicy
      */
     public function create(User $user): bool
     {
-        return true;
+        return false;
     }
 
     /**
@@ -36,7 +36,7 @@ class HistoryPolicy
      */
     public function update(User $user, History $history): bool
     {
-        return true;
+        return $user->hasRole('Admin');
     }
 
     /**
@@ -44,7 +44,12 @@ class HistoryPolicy
      */
     public function delete(User $user, History $history): bool
     {
-        return true;
+        return $this->deleteAny($user);
+    }
+
+    public function deleteAny(User $user): bool
+    {
+        return $user->hasRole('Admin');
     }
 
     /**

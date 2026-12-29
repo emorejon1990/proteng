@@ -17,7 +17,7 @@ class InstallationProductService
 {
     public function __construct(private ProductionCatalog $catalog, private DistributionSelectionService $distribution) {}
 
-    public function register(Installation $installation, string $serial, ?User $actor): InstalledProduct
+    public function register(Installation $installation, string $serial, ?User $actor, bool $asWorker = false): InstalledProduct
     {
         abort_unless($actor, 403);
         $serial = strtoupper(trim($serial));
@@ -25,15 +25,15 @@ class InstallationProductService
             $this->fail('Enter a valid product serial.');
         }
 
-        return DB::transaction(function () use ($installation, $serial, $actor) {
+        return DB::transaction(function () use ($installation, $serial, $actor, $asWorker) {
             Equipment::whereKey($installation->equipment_id)->lockForUpdate()->firstOrFail();
             $order = $installation->work_order_id
                 ? WorkOrder::whereKey($installation->work_order_id)->lockForUpdate()->firstOrFail()
                 : null;
             $current = Installation::whereKey($installation->id)->lockForUpdate()->firstOrFail();
             $gate = Gate::forUser($actor);
-            abort_unless($gate->allows('update', $current)
-                || ($actor->hasRole('Worker') && $gate->allows('view', $current)), 403);
+            abort_unless((! $asWorker && $gate->allows('update', $current))
+                || $current->hasWorker($actor, true), 403);
 
             if (! $order || (int) $current->equipment_id !== (int) $installation->equipment_id
                 || (int) $current->work_order_id !== (int) $order->id || ! $order->isInstallationOrder()

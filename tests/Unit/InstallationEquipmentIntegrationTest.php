@@ -46,7 +46,7 @@ beforeEach(function () {
     phaseOneUp();
     config(['permission.cache.store' => 'array', 'production.catalog_ids' => []]);
     app(PermissionRegistrar::class)->initializeCache();
-    foreach (['Admin', 'Worker', 'Inst_Manager'] as $role) {
+    foreach (['Admin', 'Worker', 'Inst_Manager', 'Manager'] as $role) {
         Role::create(['name' => $role, 'guard_name' => 'web']);
     }
     $this->actor = User::findOrFail(1)->assignRole('Admin');
@@ -405,7 +405,6 @@ it('filters model choices by brand and prevents normalized duplicates and forged
         'equipment_model_id' => $second->id, 'company' => 'Buyer', 'customer_id' => $this->customer->id], $this->actor))
         ->toThrow(ValidationException::class);
 
-    Role::create(['name' => 'Manager', 'guard_name' => 'web']);
     $this->actor->syncRoles(['Manager']);
     expect(Gate::forUser($this->actor)->allows('create', Equipment::class))->toBeTrue()
         ->and(Gate::forUser($this->actor)->allows('transfer', $this->equipment))->toBeTrue();
@@ -426,9 +425,10 @@ it('copies the published model guide from the new Installation form', function (
     app(EquipmentOwnershipService::class)->transfer($machine, $this->customer->id, $this->actor);
     Filament::setCurrentPanel(Filament::getPanel('admin'));
     Livewire::test(CreateInstallation::class)
-        ->fillForm($this->installationData)
+        ->fillForm(['worker_ids' => [$this->worker->id, $this->manager->id]] + $this->installationData)
         ->set('data.equipment_id', (string) $machine->id)
         ->call('create')->assertHasNoFormErrors();
+    expect($machine->installations()->sole()->workers)->toHaveCount(2);
     expect($machine->installations()->sole()->steps()->sole()->title)->toBe('Model checklist');
 });
 
@@ -608,4 +608,137 @@ it('keeps one field removal when operators concurrently request competing replac
         expect((int) $database->query('select count(*) from products where location_id = 44')->fetchColumn())->toBe(1);
         expect((int) $database->query("select count(*) from history where process = 'Field removal pending office receipt'")->fetchColumn())->toBe(1);
     });
+});
+
+function installationTeamMember(string $role = 'Manager'): User
+{
+    return User::create(['name' => 'Team '.$role, 'email' => $role.'@example.test', 'password' => 'test'])->assignRole($role);
+}
+
+it('creates one installation order and a distinct installation team', function ($size) {
+    $ids = array_slice([$this->worker->id, $this->manager->id, installationTeamMember()->id], 0, $size);
+    $record = app(InstallationService::class)->create(['worker_ids' => $ids] + $this->installationData);
+    expect($record->workers->modelKeys())->toEqualCanonicalizing($ids)
+        ->and($record->worker_user_id)->toBe($ids[0])
+        ->and($record->inst_manager_user_id)->toBe($this->manager->id)
+        ->and($this->worker->workerInstallations()->sole()->id)->toBe($record->id)
+        ->and(\App\Models\WorkOrder::count())->toBe(1);
+})->with([1, 2, 3]);
+
+it('rejects invalid installation teams atomically', function ($case) {
+    $ids = match ($case) {
+        'none' => [],
+        'admin' => [$this->actor->id],
+        'duplicate' => [$this->worker->id, (string) $this->worker->id],
+        'missing' => [$this->worker->id, 99999],
+        'malformed' => [[1]],
+    };
+    expect(fn () => app(InstallationService::class)->create(['worker_ids' => $ids] + $this->installationData))
+        ->toThrow(ValidationException::class);
+    expect(DB::table('installation_worker')->count())->toBe(0)
+        ->and(DB::table('installations')->count())->toBe(0)
+        ->and(\App\Models\WorkOrder::count())->toBe(0);
+})->with(['none', 'admin', 'duplicate', 'missing', 'malformed']);
+
+it('backfills the installation team once without changing any legacy records', function () {
+    $migration = require database_path('migrations/2026_12_29_120000_create_installation_worker_table.php');
+    $migration->down();
+    foreach (['draft', 'scheduled', 'in_progress', 'completed', 'canceled'] as $status) {
+        DB::table('installations')->insert(['status' => $status] + $this->installationData);
+    }
+    $before = DB::table('installations')->get();
+    $migration->up();
+    $migration->up();
+    expect(DB::table('installations')->get())->toEqual($before)
+        ->and($this->worker->workerInstallations()->count())->toBe(5)
+        ->and(\App\Models\WorkOrder::count())->toBe(0);
+});
+
+it('edits an installation team and rejects stale edits without replacing the work order', function () {
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $service = app(InstallationService::class);
+    $record = $service->create($this->installationData);
+    $params = ['record' => $record->id];
+    $stale = Livewire::test(EditInstallation::class, $params);
+    Livewire::test(EditInstallation::class, $params)
+        ->fillForm(['worker_ids' => [$this->worker->id, $this->manager->id]])->call('save')->assertHasNoFormErrors();
+    $stale->call('save')->assertHasFormErrors(['worker_ids']);
+    $record->refresh();
+    expect($record->workers)->toHaveCount(2);
+    Livewire::test(ViewInstallation::class, $params)->assertFormSet(['worker_ids' => $record->workers->modelKeys()]);
+    Livewire::test(EditInstallation::class, $params)->fillForm(['worker_ids' => [$this->manager->id]])
+        ->call('save')->assertHasNoFormErrors();
+    expect($record->fresh()->worker_user_id)->toBe($this->manager->id)
+        ->and($record->fresh()->workers->sole()->id)->toBe($this->manager->id)
+        ->and($record->fresh()->work_order_id)->toBe($record->work_order_id)
+        ->and($record->fresh()->status)->toBe('draft')
+        ->and(Gate::forUser($this->worker)->allows('view', $record))->toBeFalse();
+});
+
+it('shares installation team progress and serials and prevents conflicting writes', function () {
+    $this->equipment->installationTemplateSteps()->create(['title' => 'Inspect', 'sort_order' => 1, 'is_required' => true]);
+    $manager = installationTeamMember();
+    $ids = [$this->worker->id, $manager->id, $this->manager->id];
+    $record = app(InstallationService::class)->create(['worker_ids' => $ids] + $this->installationData);
+    $outsider = installationTeamMember('Worker');
+    expect(Gate::forUser($outsider)->allows('view', $record))->toBeFalse()
+        ->and(Gate::forUser($outsider)->allows('update', $record->steps()->sole()))->toBeFalse()
+        ->and($this->manager->canAccessPanel(Filament::getPanel('worker')))->toBeFalse();
+    $this->actingAs($outsider);
+    Filament::setCurrentPanel(Filament::getPanel('worker'));
+    Livewire::test(WorkerInstallationWizard::class)->assertSet('installation', null);
+    foreach (['worker' => $this->worker, 'manager' => $manager, 'customer' => $this->manager] as $panel => $member) {
+        $this->actingAs($member);
+        Filament::setCurrentPanel(Filament::getPanel($panel));
+        Livewire::test(WorkerInstallationWizard::class)->assertSet('installation.id', $record->id);
+    }
+    $service = app(InstallationProductService::class);
+    $product = traceProduct(null, ['assambled' => true, 'location_id' => 44, 'status_id' => 56]);
+    $link = $service->register($record, $product->serial, $manager, true);
+    expect($service->register($record, $product->serial, $this->worker, true)->id)->toBe($link->id)
+        ->and($link->registered_by)->toBe($manager->id);
+    $progress = app(InstallationProgressService::class);
+    $step = $record->steps()->sole();
+    $snapshot = $step->toArray();
+    $progress->markStep($step, true, 'Checked', $snapshot);
+    $this->actingAs($this->worker);
+    expect(fn () => $progress->markStep($step, false, 'Stale', $snapshot))->toThrow(ValidationException::class);
+    expect($step->fresh()->notes)->toBe('Checked')
+        ->and($progress->completeIfAllDone($record, true))->toBeTrue()
+        ->and($progress->completeIfAllDone($record, true))->toBeTrue()
+        ->and($record->installedProducts()->sole()->serial_number)->toBe($product->serial)
+        ->and(\App\Models\WorkOrder::count())->toBe(1)
+        ->and(\App\Models\InvoiceEvent::where('event', 'Installation WorkOrder Completed')->sole()->user_id)->toBe($this->worker->id);
+});
+
+it('restricts installation team selection and revokes open wizard sessions', function () {
+    $service = app(InstallationService::class);
+    $first = $service->create($this->installationData);
+    $second = $service->create($this->installationData);
+    $this->actingAs($this->worker);
+    Filament::setCurrentPanel(Filament::getPanel('worker'));
+    $page = Livewire::withQueryParams(['installation' => $first->id])->test(WorkerInstallationWizard::class)
+        ->assertSet('installation.id', $first->id)->assertSee('Installation #'.$second->id);
+    $service->updateTeam($first, [$this->manager->id], [$this->worker->id]);
+    $page->call('finishInstallation')->assertForbidden();
+    Livewire::withQueryParams(['installation' => $first->id])->test(WorkerInstallationWizard::class)
+        ->assertSet('installation', null);
+    expect($first->fresh()->status)->toBe('in_progress')->and($second->fresh()->status)->toBe('draft');
+});
+
+it('keeps completed installation team timestamps and step history intact during reassignment', function () {
+    $this->equipment->installationTemplateSteps()->create(['title' => 'Inspect', 'sort_order' => 1, 'is_required' => true]);
+    $record = app(InstallationService::class)->create($this->installationData);
+    $progress = app(InstallationProgressService::class);
+    $progress->startIfNeeded($record);
+    $progress->markStep($record->steps()->sole(), true, 'Original');
+    $progress->completeIfAllDone($record);
+    $record->update(['performed_at' => '2026-11-12 13:25:43']);
+    $before = $record->steps()->sole()->getAttributes();
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    Livewire::test(EditInstallation::class, ['record' => $record->id])
+        ->fillForm(['worker_ids' => [$this->manager->id]])->call('save')->assertHasNoFormErrors();
+    expect($record->fresh()->performed_at->format('Y-m-d H:i:s'))->toBe('2026-11-12 13:25:43')
+        ->and($record->fresh()->status)->toBe('completed')
+        ->and($record->steps()->sole()->getAttributes())->toBe($before);
 });
